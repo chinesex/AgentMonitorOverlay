@@ -349,14 +349,28 @@ export class CodexRuntime extends RuntimeBase {
     return { profileId, models, permissions: codexPermissions(), defaultPermission: CODEX_DEFAULT_PERMISSION, source: "cli" };
   }
 
+  async refreshModels(profileId: Id): Promise<number> {
+    const profile = this.profile(profileId);
+    return (await this.listModels(profile, `${profileId}|${profile.model ?? ""}`)).length;
+  }
+
   /** The profile's models from its app-server (`model/list`) into the cache; one ask at a time per key. */
   private listModels(profile: ModelProfile, cacheKey: string): Promise<ModelOption[]> {
     let asking = this.listingModels.get(cacheKey);
     if (!asking) {
       asking = (async () => {
         const handle = await this.handleFor(profile.id);
-        const r = (await handle.client.request("model/list", { includeHidden: false })) as unknown as { data: CodexModel[] };
-        const models = r.data.map((m) => toModelOption(m, profile));
+        const models: ModelOption[] = [];
+        const cursors = new Set<string>();
+        let cursor: string | null = null;
+        do {
+          const r: { data: CodexModel[]; nextCursor?: string | null } = (await handle.client.request("model/list", { includeHidden: false, cursor })) as unknown as { data: CodexModel[]; nextCursor?: string | null };
+          models.push(...r.data.map((m) => toModelOption(m, profile)));
+          cursor = r.nextCursor ?? null;
+          if (cursor && (cursors.has(cursor) || cursors.size === 20)) throw new Error("Codex 返回了无效的型号分页信息");
+          if (cursor) cursors.add(cursor);
+        } while (cursor);
+        if (!models.length) throw new Error("Codex 没有返回型号");
         // A profile pinned to a model the list does not show (hidden, or a custom catalog) still offers it.
         if (profile.model && !models.some((m) => m.id === profile.model)) models.unshift({ id: profile.model, label: profile.model, efforts: [], isDefault: true });
         this.modelCache.set(cacheKey, { at: Date.now(), models });

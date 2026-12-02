@@ -44,6 +44,7 @@ export const KV_KEYS: readonly KvKey[] = [
   { key: "settings:scratchpad-safe-newlines", scope: "global", owner: "features/scratchpad/service.ts", what: "便签「复制」是否合并换行" },
   { key: "chat.settings", scope: "global", owner: "runtime/chat-settings.ts", what: "设置 → 界面：对话的设置（会话开始时 runtime 读）" },
   { key: "modelChannels", scope: "global", owner: "runtime/channels.ts", what: "模型渠道" },
+  { key: "modelChannelCatalogs", scope: "global", owner: "runtime/channels.ts", what: "上次从渠道服务读取的型号" },
   { key: "hiddenProfiles", scope: "global", owner: "runtime/channels.ts", what: "藏起来的模型" },
   { key: "prompt-templates", scope: "global", owner: "features/prompttemplates/service.ts", what: "提示词模板" },
   { key: "mcp:servers", scope: "global", owner: "features/mcp/service.ts", what: "Studio 自己的 MCP 服务器" },
@@ -101,7 +102,9 @@ export const KV_KEYS: readonly KvKey[] = [
   { key: "mcp-identity:session:", scope: "session", owner: "mcp/identity.ts", what: "会话的 MCP token" },
   { key: "mcp-identity:token:", scope: "token", owner: "mcp/identity.ts", what: "MCP token → 会话（跟着会话删）" },
   { key: "remote.review-comments:", scope: "task", owner: "features/remote/comments.ts", what: "远程任务的 Review 批注" },
+  { key: "game-project:", scope: "workspace", owner: "features/projects/game-project.ts", what: "游戏项目的构建、市场及连接配置" },
   { key: "mcp:project:", scope: "workspace", owner: "features/mcp/service.ts", what: "项目的 MCP 开关" },
+  { key: "mcp:status:server:", scope: "workspace", owner: "features/mcp/service.ts", what: "项目 MCP 连接上次的状态" },
   { key: "dsh-folder:", scope: "folder", owner: "runtime/dsh/dsh-runtime.ts", what: "DSH 改过权限的文件夹（按路径，不随会话删）" },
 ];
 

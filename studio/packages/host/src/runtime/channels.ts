@@ -6,6 +6,7 @@ import type { CredentialReader, CredentialStore } from "./credentials.js";
 import type { CodexProviderDef } from "./profiles.js";
 import type { DshProviderDef } from "./dsh/dsh-runtime.js";
 import { DSH_ACCOUNT_ORIGIN, DSH_IMAGE_MODELS, dshAccountFile, readDshAuth } from "./dsh/install.js";
+import { GLM_MODELS_URL, type ModelListAuth } from "./site-models.js";
 
 // The model profiles as the Host runs them (设置 → 模型, 2026-10-15): the built-in ones, then the person's own channels
 // — a third-party Claude endpoint run by Claude Code, a third-party Codex endpoint (Responses API) run by Codex, or a
@@ -18,6 +19,20 @@ import { DSH_ACCOUNT_ORIGIN, DSH_IMAGE_MODELS, dshAccountFile, readDshAuth } fro
 
 export const CHANNELS_KEY = "modelChannels";
 export const HIDDEN_PROFILES_KEY = "hiddenProfiles";
+const ADVERTISED_MODELS_KEY = "modelChannelCatalogs";
+
+interface AdvertisedCatalog {
+  ids: string[];
+  /** The old runtime default when a DSH channel had no models of its own. */
+  dshDefault?: string;
+}
+
+export interface ChannelModelSource {
+  url: string;
+  key: string | null;
+  auth: ModelListAuth;
+  exact?: true;
+}
 
 interface StoredChannel {
   id: string;
@@ -243,6 +258,7 @@ export class ChannelRegistry {
     this.checkLabel(c.label, id);
     const keyBefore = this.keyOf(before);
     this.applySecrets(c, input);
+    if (c.baseUrl !== before.baseUrl || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore || c.claudeAuth !== before.claudeAuth) this.clearAdvertisedModels(id);
     this.save(this.stored().map((x) => (x.id === id ? c : x)));
     const routingChanged = c.baseUrl !== before.baseUrl || c.model !== before.model || String(c.models ?? []) !== String(before.models ?? []) || c.label !== before.label || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
     return { channel: this.view(c), routingChanged };
@@ -256,6 +272,7 @@ export class ChannelRegistry {
       store.remove(keyId(c.id));
       store.remove(accessId(c.id));
     }
+    this.clearAdvertisedModels(id);
     this.save(this.stored().filter((x) => x.id !== id));
   }
 
@@ -292,6 +309,51 @@ export class ChannelRegistry {
     const key = input.key?.trim() || (input.keyFrom ? this.read(this.amoKey(input.keyFrom)) : null) || (stored ? this.keyOf(stored) : null);
     const accessToken = input.accessToken?.trim() || (stored ? this.read(accessId(stored.id)) : null);
     return { key, accessToken };
+  }
+
+  /** Catalogs of saved sites use the channel's current credential, never another site's. */
+  modelSource(profile: ModelProfile): ChannelModelSource | null {
+    if (profile.custom) {
+      const c = this.require(profile.id);
+      return { url: c.baseUrl, key: this.keyOf(c), auth: c.kind === "dsh" ? "compatible" : (c.claudeAuth ?? "bearer") };
+    }
+    if (profile.id === "claude-glm" && profile.provider === "glm" && this.claudeProviders.glm?.baseUrl === "https://open.bigmodel.cn/api/anthropic") {
+      // This Coding Plan endpoint is also used by 智谱's official @z_ai/coding-helper.
+      return { url: GLM_MODELS_URL, key: profile.credentialId ? this.read(profile.credentialId) : null, auth: "bearer", exact: true };
+    }
+    return null;
+  }
+
+  advertisedModels(profileId: string): string[] | undefined {
+    return this.catalogs()[profileId]?.ids;
+  }
+
+  saveAdvertisedModels(profileId: string, source: ChannelModelSource, catalog: AdvertisedCatalog): void {
+    const p = this.profiles.find((x) => x.id === profileId);
+    const current = p && this.modelSource(p);
+    if (!current || current.url !== source.url || current.key !== source.key || current.auth !== source.auth) {
+      throw new ChannelError("conflict", "查询时渠道设置有变动，请重新获取");
+    }
+    const catalogs = this.catalogs();
+    catalogs[profileId] = catalog;
+    this.options.kv.setKv(ADVERTISED_MODELS_KEY, JSON.stringify(catalogs));
+    if (p.runtime === "dsh") this.rebuild();
+  }
+
+  private catalogs(): Record<string, AdvertisedCatalog> {
+    try {
+      const data = JSON.parse(this.options.kv.getKv(ADVERTISED_MODELS_KEY)?.value ?? "{}") as unknown;
+      return data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, AdvertisedCatalog>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private clearAdvertisedModels(id: string): void {
+    const catalogs = this.catalogs();
+    if (!catalogs[id]) return;
+    delete catalogs[id];
+    this.options.kv.setKv(ADVERTISED_MODELS_KEY, JSON.stringify(catalogs));
   }
 
   // ---- internals ----
@@ -399,6 +461,7 @@ export class ChannelRegistry {
   /** Rewrites the profile list and the provider tables in place from the built-ins and the stored channels. */
   private rebuild(): void {
     const channels = this.stored();
+    const catalogs = this.catalogs();
     const hidden = new Set(this.hidden());
     const { codexProviders, claudeProviders, builtins, builtinBalance } = this.options;
     for (const k of Object.keys(codexProviders)) if (/^amo-ch-/.test(k)) delete codexProviders[k];
@@ -416,9 +479,12 @@ export class ChannelRegistry {
       } else if (c.kind === "dsh") {
         // DSH talks to the channel's address with its key. Its models: the site's own names when the channel lists
         // them (DSH gets them as its catalog), else DSH's built-in ones; both as `deepseek-official/<name>`.
-        const models = c.models ?? [];
-        dshProviders[c.id] = { baseUrl: c.baseUrl, ...(models.length ? { models, imageModels: channelImageModels(c) } : {}) };
-        const first = c.model ?? models[0];
+        const catalog = catalogs[c.id];
+        const manual = c.models ?? [];
+        const first = c.model ?? manual[0] ?? catalog?.dshDefault;
+        const models = catalog ? [...new Set([...(first ? [first.replace(/^deepseek-official\//, "")] : []), ...manual, ...catalog.ids])] : manual;
+        const images = [...channelImageModels(c), ...models.filter((m) => !manual.includes(m) && DSH_IMAGE_MODELS.has(m))];
+        dshProviders[c.id] = { baseUrl: c.baseUrl, ...(models.length ? { models, imageModels: images } : {}) };
         const model = first ? dshRouteModel(first) : null;
         next.push({ id: c.id, label: c.label, runtime: "dsh", provider: c.id, model, credentialId, ...flags });
       } else {

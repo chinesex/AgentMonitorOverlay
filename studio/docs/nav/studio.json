@@ -113,6 +113,19 @@
       "next": ["studio/plans/done/session-fork.md"]
     },
     {
+      "id": "studio.gameProject",
+      "label": "游戏项目工作台（构建、市场、本地化和数值表）",
+      "aliases": ["游戏工作台", "Unity", "Android 构建", "海外本地化", "数值表", "AppsFlyer", "Figma"],
+      "category": "host",
+      "purpose": "编辑项目里的游戏工作台按项目保存构建命令、市场和连接目标。构建队列在 Host 执行。工程内的 CSV 与 JSON 表先预览和检查，再导出候选版本和备份。",
+      "anchors": [
+        { "path": "studio/packages/host/src/features/projects/game-project.ts", "anchor": "export function readGameProjectSettings", "label": "项目配置及请求校验" },
+        { "path": "studio/packages/ui/src/board/GameProjectDialog.tsx", "anchor": "export function GameProjectDialog", "label": "工作台入口与构建历史" }
+      ],
+      "next": ["studio/plans/game-project-workbench.md"],
+      "related": ["studio.tasks", "studio.mcpServers"]
+    },
+    {
       "id": "studio.tasks",
       "label": "任务和看板",
       "aliases": ["task", "TasksFeature", "看板", "board", "任务页", "说明", "交接", "handoff", "worktree", "项目", "工程", "project_add", "project_remove", "项目分组", "project_group_save"],

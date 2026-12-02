@@ -1,3 +1,4 @@
+import type { BuildRun, GameProjectSettings, GameTableExport, GameTableReport, GameTableRequest, GameTableVersion, ProjectArtifactImport } from "./game-project.js";
 // Host API: REST requests/responses and the WS event stream. Host listens on 127.0.0.1 only.
 import type { AccountUsage, Annotation, FolderAccessStatus, CanvasDoc, ChecklistItem, ScheduleProposal, DecisionRequest, Id, MailMessage, MailRecipient, ModelProfile, TaskNote, TodoItem, Session, SessionItem, SessionOptions, Task, TaskColumn, TaskPlan, PlannedTask, Relay, Timestamp, Topic, TurnState, TopicDoc, Workspace } from "./entities.js";
 import type { CanvasRoutes } from "./canvas.js";
@@ -156,8 +157,8 @@ export interface ProfileChoices {
   models: ModelOption[];
   permissions: PermissionOption[];
   defaultPermission: string;
-  /** Where the model list came from ("cli", or "builtin" when the CLI could not be asked). */
-  source: "cli" | "builtin";
+  /** Where the model list came from: a CLI, the provider endpoint, or built-in metadata. */
+  source: "cli" | "builtin" | "provider";
 }
 
 /**
@@ -723,6 +724,15 @@ export interface HostRoutes
   "POST /api/workspaces/:id/archive": { req: void; res: { workspace: Workspace; tasks: Task[] } };
   /** Restores the project and the tasks that were archived with it. */
   "POST /api/workspaces/:id/unarchive": { req: void; res: { workspace: Workspace; tasks: Task[] } };
+  "GET /api/workspaces/:id/game": { req: void; res: GameProjectSettings };
+  "PUT /api/workspaces/:id/game": { req: GameProjectSettings; res: GameProjectSettings };
+  "GET /api/workspaces/:id/game/builds": { req: void; res: BuildRun[] };
+  "POST /api/workspaces/:id/game/builds": { req: void; res: BuildRun };
+  "POST /api/workspaces/:id/game/artifacts": { req: ProjectArtifactImport; res: BuildRun };
+  "GET /api/workspaces/:id/game/builds/:run/log": { req: void; res: { text: string } };
+  "GET /api/workspaces/:id/game/tables/versions": { req: void; res: GameTableVersion[] };
+  "POST /api/workspaces/:id/game/tables/preview": { req: GameTableRequest; res: GameTableReport };
+  "POST /api/workspaces/:id/game/tables/export": { req: { request: GameTableRequest; revision: string }; res: GameTableExport };
   "GET /api/settings": { req: void; res: StudioSettings };
   /** The Claude Code that Claude sessions run on (2026-10-24). */
   "GET /api/claude-code": { req: void; res: ClaudeCodeStatus };

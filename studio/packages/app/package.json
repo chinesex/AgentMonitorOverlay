@@ -1,6 +1,7 @@
 {
   "name": "@amo-studio/app",
   "private": true,
+  "productName": "XPlatform",
   "version": "0.9.81",
   "type": "module",
   "main": "dist/main.js",

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ModelProfile, Session, Task, TerminalAttach, Workspace } from "@amo-studio/protocol";
+import type { BuildRun, GameProjectSettings, GameTableExport, GameTableReport, GameTableVersion, ModelProfile, Session, Task, TerminalAttach, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { HostAlreadyRunningError, hostPaths, readHostInfo, startHost, type RunningHost, type StartHostOptions } from "./host-process.js";
 import { FakeServers } from "./runtime/codex/fake-servers.test-support.js";
@@ -52,6 +52,64 @@ async function call<T>(host: RunningHost, method: string, path: string, body?: u
   if (res.status !== 200) throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
   return data;
 }
+
+describe("Game project workbench", () => {
+  it("blocks regular Host shutdown while builds are running or queued", async () => {
+    const host = await boot();
+    const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+    const config = {
+      command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], cwd: ".", outputDir: "out", target: "test", market: "", env: {},
+    };
+    host.service.projects.gameBuilds.start(ws, config);
+    host.service.projects.gameBuilds.start(ws, config);
+    const response = await fetch(`${host.info.url}/api/shutdown`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${host.token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ running: 2, error: { message: expect.stringContaining("2 项构建") } });
+  });
+
+  it("keeps settings, Android artifacts and approved table versions with their project", async () => {
+    const host = await boot();
+    const alphaRoot = join(root, "ws");
+    const betaRoot = join(root, "beta");
+    mkdirSync(betaRoot);
+    const alpha = await call<Workspace>(host, "POST", "/api/workspaces", { path: alphaRoot });
+    const beta = await call<Workspace>(host, "POST", "/api/workspaces", { path: betaRoot });
+    const a = `/api/workspaces/${alpha.id}/game`;
+    const b = `/api/workspaces/${beta.id}/game`;
+
+    const settings: GameProjectSettings = {
+      build: null,
+      artifactOutputDir: "artifacts",
+      markets: [{ id: "BR", locale: "pt-BR", fallbackLocale: "en", currency: "BRL", timezone: "America/Sao_Paulo" }],
+      appsFlyerAppId: "com.example.alpha",
+      figmaUrl: "https://www.figma.com/design/alpha",
+    };
+    expect(await call(host, "PUT", a, settings)).toEqual(settings);
+    expect(await call(host, "GET", a)).toEqual(settings);
+    expect(await call(host, "GET", b)).toEqual({ build: null, artifactOutputDir: "Builds/Android", markets: [], appsFlyerAppId: "", figmaUrl: "" });
+
+    writeFileSync(join(alphaRoot, "game.apk"), "mock APK");
+    const run = await call<BuildRun>(host, "POST", `${a}/artifacts`, { path: "game.apk", target: "Android", market: "BR", outputDir: "artifacts" });
+    await expect.poll(() => call<BuildRun[]>(host, "GET", `${a}/builds`)).toMatchObject([{ id: run.id, status: "succeeded", market: "BR" }]);
+    expect(readFileSync(join(run.outputDir, "game.apk"), "utf8")).toBe("mock APK");
+    expect(await call(host, "GET", `${b}/builds`)).toEqual([]);
+    await expect(call(host, "GET", `${b}/builds/${run.id}/log`)).rejects.toThrow(/404/);
+
+    writeFileSync(join(alphaRoot, "balance.csv"), "id,reward\nlevel1,2\n");
+    writeFileSync(join(alphaRoot, "candidate.csv"), "id,reward\nlevel1,3\n");
+    const request = { kind: "balance", source: "balance.csv", candidate: "candidate.csv", rules: [{ field: "reward", min: 0, max: 10 }] };
+    const report = await call<GameTableReport>(host, "POST", `${a}/tables/preview`, request);
+    expect(report.changes).toMatchObject([{ row: "level1", kind: "changed", fields: [{ field: "reward" }] }]);
+    const candidate = await call<GameTableExport>(host, "POST", `${a}/tables/export`, { request, revision: report.revision });
+    expect(readFileSync(candidate.backupPath, "utf8")).toBe(readFileSync(join(alphaRoot, "balance.csv"), "utf8"));
+    expect(await call<GameTableVersion[]>(host, "GET", `${a}/tables/versions`)).toMatchObject([{ id: candidate.id, revision: report.revision }]);
+    expect(await call(host, "GET", `${b}/tables/versions`)).toEqual([]);
+  });
+});
 
 describe("Host process", () => {
   it("writes host.json and a token, and refuses a second instance on the same data dir", async () => {

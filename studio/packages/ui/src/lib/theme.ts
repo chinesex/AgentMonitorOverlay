@@ -1,6 +1,6 @@
 import { readStored, writeStored } from "./stored.js";
 
-// UI theme: light (the default: direction A, 纸感编辑部), dark, or following the system. Stored per install (this window profile's localStorage, which the
+// UI theme: light (the default), dark, or following the system. Stored per install (this window profile's localStorage, which the
 // workbench and Focus windows share); applied as data-theme on <html>, which app.css reads.
 
 export type ThemePref = "system" | "light" | "dark";

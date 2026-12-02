@@ -27,7 +27,7 @@ import type { Channel, ChangelogView, OpenResult, PlatformCalls, PlatformView, P
 
 /** The tools the platform knows by id; others a server lists are shown under their manifest's name. */
 const KNOWN: Record<string, { name: string; desc: string }> = {
-  studio: { name: "AMO Studio", desc: "工作台：看板、任务、和模型的会话。自带 AMO 便签和 Reviewer。" },
+  studio: { name: "XPlatform", desc: "工作台：看板、任务、和模型的会话。自带 AMO 便签和 Reviewer。" },
   reviewer: { name: "AMO Reviewer（独立版）", desc: "Git Review 和查看器，可以单独用。" },
   notes: { name: "AMO 便签（独立版）", desc: "随手记，托盘常驻，可以单独用。" },
   // Since 2026-10-28 (the user): its desktop program comes from here too; what it shows still updates from the service.
@@ -840,7 +840,7 @@ export class Platform implements PlatformCalls {
     try {
       const stop = await (this.options.stopStudio ?? ((dir: string) => stopStudio(dir, this.options.fetch)))(dataDir);
       if (!stop.ok) {
-        if (stop.reason === "running") done("warn", `${stop.running} 个会话进行中，没有重启。等它们停下后再重启 Studio。`);
+        if (stop.reason === "running") done("warn", `${stop.running} 项工作正在进行或排队，没有重启。等它们停下后再重启 Studio。`);
         else done("error", stop.reason === "unsupported" ? `${stop.message}关掉它要在任务管理器里结束，或者重启电脑。` : stop.message);
         return;
       }

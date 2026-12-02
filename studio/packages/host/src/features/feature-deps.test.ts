@@ -28,7 +28,7 @@ const GRAPH: Record<string, string[]> = {
   guide: ["config"],
   marks: ["openin"],
   planning: ["canvas", "tasks"],
-  projects: ["tasks"],
+  projects: ["mcp", "tasks"],
   relays: ["collab", "sessions", "tasks"],
   remote: ["attachments", "channels", "chatfiles", "gitreview", "mcp", "openin", "prompttemplates", "sessions", "tasks", "viewpacks"],
   review: ["sessions"],

@@ -9,8 +9,10 @@ import {
   type McpApply,
   type McpChoices,
   type McpEntry,
+  type McpFigmaSelection,
   type McpOffer,
   type McpOfferEntry,
+  type McpProjectCheck,
   type McpProjectState,
   type McpServerSpec,
   type McpServerStatusSeen,
@@ -28,6 +30,9 @@ import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import type { CredentialStore } from "../../runtime/credentials.js";
 import type { McpDraft, McpLaunch } from "../../runtime/mcp-launch.js";
+import { readGameProjectSettings } from "../projects/game-project.js";
+import { APPSFLYER_URL, APPSFLYER_REPORT_TOOL, appsFlyerFailure, appsFlyerRead, appsFlyerSpec } from "./appsflyer.js";
+import { FIGMA_DESKTOP_URL, figmaDesktopRead, figmaDesktopSpec, figmaTarget, readDesktopSelection } from "./figma-desktop.js";
 
 export type { McpLaunch };
 import { expandVars, parseSpec, personClaudeConfig, projectServers, userServers, type LocalMcpServer } from "./local.js";
@@ -40,6 +45,7 @@ const GLOBAL_KEY = "mcp:global";
 const STATUS_KEY = "mcp:status";
 const projectKey = (id: Id) => `mcp:project:${id}`;
 const secretId = (id: Id) => `mcp-${id}`;
+const projectStatusKey = (id: Id) => `mcp:status:server:${id}`;
 /** How long after a change the running sessions get it (see changed()). */
 const REFRESH_DELAY_MS = 300;
 
@@ -61,6 +67,8 @@ interface Candidate {
   source: McpSource;
   spec?: McpServerSpec;
   serverId?: Id;
+  workspaceId?: Id;
+  provider?: StudioMcpServer["provider"];
   defaultOn: boolean;
   note?: string;
 }
@@ -72,7 +80,7 @@ export class McpFeature extends Feature {
   // ---- 设置 → MCP ------------------------------------------------------------------------------------------------
 
   state(): McpState {
-    return { loadLocal: this.loadLocal(), servers: this.stored().map((s) => this.shown(s)), entries: this.resolve(this.candidates(null), [this.global().on ?? {}]), claudeConfig: this.claudeConfig() };
+    return { loadLocal: this.loadLocal(), servers: this.stored().filter((s) => !s.workspaceId).map((s) => this.shown(s)), entries: this.resolve(this.candidates(null), [this.global().on ?? {}]), claudeConfig: this.claudeConfig() };
   }
 
   setGlobal(input: unknown): McpState {
@@ -92,48 +100,66 @@ export class McpFeature extends Feature {
     const all = this.stored();
     if (all.length >= MCP_LIMITS.servers) throw new HostError("conflict", `最多存 ${MCP_LIMITS.servers} 个 MCP，先删掉不用的`);
     const body = (input && typeof input === "object" ? input : {}) as Partial<NewStudioMcpServer>;
-    const name = this.name(body.name, all);
+    const workspaceId = body.workspaceId === undefined ? undefined : this.projectWorkspace(body.workspaceId).id;
+    const name = this.name(body.name, all.filter((s) => s.workspaceId === workspaceId));
+    if (body.on !== undefined && typeof body.on !== "boolean") throw new HostError("bad_request", "on must be true or false");
+    if (body.provider !== undefined && ((body.provider !== "appsflyer" && body.provider !== "figma-desktop") || !workspaceId || by !== "person")) throw new HostError("bad_request", "这个连接需要从编辑项目添加");
+    if (body.provider && all.some((s) => s.workspaceId === workspaceId && s.provider === body.provider)) throw new HostError("conflict", "这个项目已经添加过此连接");
     const at = new Date().toISOString();
-    const server: StoredServer = { id: newId("mcp"), name, spec: { type: "stdio" }, on: body.on ?? true, note: note(body.note), by, createdAt: at, updatedAt: at };
-    this.putSpec(server, spec(body.spec), null);
-    this.save([...all, server]);
+    const server: StoredServer = { id: newId("mcp"), name, ...(workspaceId ? { workspaceId } : {}), ...(body.provider ? { provider: body.provider } : {}), spec: { type: "stdio" }, on: body.on ?? true, note: note(body.note), by, createdAt: at, updatedAt: at };
+    this.putSpec(server, spec(body.spec, server), null);
+    this.save([...all, server], workspaceId);
     return this.shown(server);
   }
 
-  update(id: Id, patch: unknown, by: StudioMcpServer["by"] = "person"): StudioMcpServer {
+  update(id: Id, patch: unknown, by: StudioMcpServer["by"] = "person", sessionId?: Id): StudioMcpServer {
     const all = this.stored();
     const current = all.find((s) => s.id === id);
-    if (!current) throw new HostError("not_found", `没有这个 MCP：${id}`);
+    if (!current || (by === "agent" && (current.provider || (current.workspaceId && (!sessionId || this.store.getSession(sessionId)?.workspaceId !== current.workspaceId))))) throw new HostError("not_found", `没有这个 MCP：${id}`);
     const p = (patch && typeof patch === "object" ? patch : {}) as StudioMcpServerPatch;
     const next: StoredServer = { ...current, by, updatedAt: new Date().toISOString() };
-    if (p.name !== undefined) next.name = this.name(p.name, all.filter((s) => s.id !== id));
+    if (p.name !== undefined) next.name = this.name(p.name, all.filter((s) => s.id !== id && s.workspaceId === current.workspaceId));
     if (p.on !== undefined) {
       if (typeof p.on !== "boolean") throw new HostError("bad_request", "on must be true or false");
       next.on = p.on;
     }
     if (p.note !== undefined) next.note = note(p.note);
-    if (p.spec !== undefined) this.putSpec(next, spec(p.spec), this.secretsOf(current));
-    this.save(all.map((s) => (s.id === id ? next : s)));
+    if (p.spec !== undefined) {
+      const config = spec(p.spec, next);
+      if (current.workspaceId && !sameReceiver(current.spec, config) && [...Object.values(config.env ?? {}), ...Object.values(config.headers ?? {})].includes(MCP_SECRET_MASK)) {
+        throw new HostError("bad_request", "连接地址或命令已更改，请重新填写密钥或将它留空");
+      }
+      this.putSpec(next, config, this.secretsOf(current));
+      this.setScopedStatus(next);
+    }
+    this.save(all.map((s) => (s.id === id ? next : s)), next.workspaceId);
     return this.shown(next);
   }
 
   remove(id: Id): void {
     const all = this.stored();
-    if (!all.some((s) => s.id === id)) throw new HostError("not_found", `没有这个 MCP：${id}`);
-    const store = this.secretStore();
-    try {
-      store?.remove(secretId(id));
-    } catch {
-      // The entry may never have been written (a server without secrets).
-    }
-    this.save(all.filter((s) => s.id !== id));
+    const current = all.find((s) => s.id === id);
+    if (!current) throw new HostError("not_found", `没有这个 MCP：${id}`);
+    this.removeCredential(current);
+    this.setScopedStatus(current);
+    this.save(all.filter((s) => s.id !== id), current.workspaceId);
+  }
+
+  /** A permanently deleted workspace has no way to remove its individual connections later. */
+  removeOwnedProject(workspaceId: Id): void {
+    const all = this.stored();
+    const owned = all.filter((s) => s.workspaceId === workspaceId);
+    for (const server of owned) this.removeCredential(server);
+    this.store.deleteKv(projectKey(workspaceId));
+    this.store.deleteKv(projectStatusKey(workspaceId));
+    if (owned.length) this.save(all.filter((s) => s.workspaceId !== workspaceId), workspaceId);
   }
 
   // ---- 编辑项目 ---------------------------------------------------------------------------------------------------
 
   project(workspaceId: Id): McpProjectState {
     const ws = this.projectWorkspace(workspaceId);
-    return { workspaceId, loadLocal: this.loadLocal(), entries: this.resolve(this.candidates(ws), [this.global().on ?? {}, this.projectChoices(ws.id)]) };
+    return { workspaceId, loadLocal: this.loadLocal(), entries: this.resolve(this.candidates(ws), [this.global().on ?? {}, this.projectChoices(ws.id)]), servers: this.stored().filter((s) => s.workspaceId === ws.id).map((s) => this.shown(s)) };
   }
 
   setProject(workspaceId: Id, input: unknown): McpProjectState {
@@ -144,6 +170,100 @@ export class McpFeature extends Feature {
     return this.project(ws.id);
   }
 
+  async checkProjectConnection(workspaceId: Id, serverId: Id): Promise<McpProjectCheck> {
+    this.projectWorkspace(workspaceId);
+    const server = this.stored().find((s) => s.id === serverId && s.workspaceId === workspaceId && s.provider);
+    if (!server) throw new HostError("not_found", "这个项目没有可检查的连接");
+    if (server.provider === "figma-desktop") {
+      try {
+        const { tools } = await figmaDesktopRead();
+        return { status: this.recordProviderStatus(server, "connected", undefined, tools), tools };
+      } catch (error) {
+        const message = figmaFailure(error);
+        return { status: this.recordProviderStatus(server, "failed", message), tools: [] };
+      }
+    }
+    const authorization = this.secretsOf(server).headers?.Authorization;
+    if (!authorization) return { status: this.recordProviderStatus(server, "needs-auth", "请填写 AppsFlyer MCP Token"), tools: [] };
+    try {
+      await appsFlyerRead(authorization);
+      const tools = [APPSFLYER_REPORT_TOOL];
+      return { status: this.recordProviderStatus(server, "connected", undefined, tools), tools };
+    } catch (error) {
+      const failure = appsFlyerFailure(error);
+      return { status: this.recordProviderStatus(server, failure.status, failure.message), tools: [] };
+    }
+  }
+
+  /** The authenticated AMO session supplies the project, and the project supplies the app ID. */
+  async appsFlyer(sessionId: Id, args?: Record<string, unknown>): Promise<unknown> {
+    const { server, workspaceId } = this.providerForSession(sessionId, "appsflyer");
+    const authorization = this.secretsOf(server).headers?.Authorization;
+    if (!authorization) throw new HostError("bad_request", "请在编辑项目的 MCP 区填写 AppsFlyer MCP Token");
+    const appId = readGameProjectSettings(this.store, workspaceId).appsFlyerAppId;
+    if (!appId) throw new HostError("bad_request", "请在项目的游戏工作台填写 AppsFlyer App ID");
+    try {
+      const result = await appsFlyerRead(authorization, args ? { appId, args } : undefined);
+      this.recordProviderStatus(server, "connected", undefined, [APPSFLYER_REPORT_TOOL]);
+      return { ...result, appId };
+    } catch (error) {
+      const failure = appsFlyerFailure(error);
+      this.recordProviderStatus(server, failure.status, failure.message);
+      throw new HostError("runtime_error", failure.message);
+    }
+  }
+
+  async figmaRead(sessionId: Id, tool: string): Promise<unknown> {
+    const { server, workspaceId } = this.providerForSession(sessionId, "figma-desktop");
+    const target = figmaTarget(readGameProjectSettings(this.store, workspaceId).figmaUrl);
+    try {
+      const result = await figmaDesktopRead({ target, tool });
+      this.recordProviderStatus(server, "connected", undefined, result.tools);
+      return result;
+    } catch (error) {
+      if (error instanceof HostError && error.code === "bad_request") throw error;
+      const message = figmaFailure(error);
+      this.recordProviderStatus(server, "failed", message);
+      throw new HostError("runtime_error", message);
+    }
+  }
+
+  async figmaSelection(workspaceId: Id, confirmedUrl: string): Promise<McpFigmaSelection> {
+    const ws = this.projectWorkspace(workspaceId);
+    if (ws.archivedAt) throw new HostError("read_only", "这个项目已归档");
+    if (!this.stored().some((s) => s.workspaceId === workspaceId && s.provider === "figma-desktop")) throw new HostError("not_found", "这个项目还没有添加 Figma 桌面连接");
+    const { figmaUrl } = readGameProjectSettings(this.store, workspaceId);
+    figmaTarget(figmaUrl);
+    if (figmaUrl !== confirmedUrl) throw new HostError("conflict", "项目绑定的 Figma 链接已更改，请确认后再读取");
+    try {
+      return { figmaUrl, ...(await readDesktopSelection()) };
+    } catch (error) {
+      throw new HostError("runtime_error", figmaFailure(error));
+    }
+  }
+
+  private providerForSession(sessionId: Id, provider: NonNullable<StudioMcpServer["provider"]>): { server: StoredServer; workspaceId: Id } {
+    const session = this.requireSession(sessionId);
+    if (session.archivedAt || session.runtime === "remote") throw new HostError("read_only", "这个会话不能查询项目连接");
+    const workspace = this.projectWorkspace(session.workspaceId);
+    if (workspace.archivedAt) throw new HostError("read_only", "这个项目已归档");
+    const server = this.stored().find((s) => s.workspaceId === workspace.id && s.provider === provider);
+    if (!server) throw new HostError("not_found", "这个项目还没有添加此连接");
+    const projectChoice = this.projectChoices(workspace.id);
+    const sessionChoice = session.runtime === "codex" ? undefined : session.options.mcp?.[server.name];
+    if (!(sessionChoice ?? projectChoice[server.name] ?? server.on)) throw new HostError("bad_request", "这个会话的项目连接未启用");
+    return { server, workspaceId: workspace.id };
+  }
+
+  private recordProviderStatus(server: StoredServer, status: McpServerStatusSeen["status"], error?: string, tools?: string[]): McpServerStatusSeen {
+    const state = { status, at: new Date().toISOString(), ...(error ? { error } : {}), ...(tools ? { tools } : {}) };
+    if (this.stored().some((s) => s.id === server.id && s.updatedAt === server.updatedAt)) {
+      this.setScopedStatus(server, state);
+      this.publish({ type: "mcp.changed", workspaceId: server.workspaceId! });
+    }
+    return state;
+  }
+
   // ---- a session ---------------------------------------------------------------------------------------------------
 
   async session(sessionId: Id): Promise<McpSessionState> {
@@ -151,11 +271,10 @@ export class McpFeature extends Feature {
     const ws = this.store.getWorkspace(s.workspaceId);
     const live = s.runtime === "claude" ? await this.runtime.mcpStatus?.(sessionId).catch(() => null) : null;
     const codex = s.runtime === "codex";
-    const levels = codex ? [this.global().on ?? {}] : [this.global().on ?? {}, ws ? this.projectChoices(ws.id) : {}, s.options.mcp ?? {}];
-    const candidates = codex ? this.candidates(null).filter((c) => c.source === "studio") : this.candidates(ws ?? null);
-    const entries = this.resolve(candidates, levels).map((e) => {
+    const levels = [this.global().on ?? {}, ws ? this.projectChoices(ws.id) : {}, s.options.mcp ?? {}];
+    const entries = (codex ? this.codexEntries(ws ?? null) : this.resolve(this.candidates(ws ?? null), levels)).map((e) => {
       const now = live?.find((x) => x.name === e.name);
-      return now ? { ...e, status: { status: now.status, ...(now.error ? { error: now.error } : {}), ...(now.source ? { source: now.source } : {}), at: new Date().toISOString() } } : e;
+      return now && !e.provider ? { ...e, status: { status: now.status, ...(!e.workspaceId && now.error ? { error: now.error } : {}), ...(now.source ? { source: now.source } : {}), at: new Date().toISOString() } } : e;
     });
     // Servers the running process has that no list here knows (a plugin's, a connector) are shown too.
     for (const x of live ?? []) {
@@ -228,7 +347,7 @@ export class McpFeature extends Feature {
    */
   offered(workspaceId: Id | null, taskId: Id | null, runtime: string): { entries: McpEntry[]; perSession: boolean } {
     const ws = (workspaceId ? this.store.getWorkspace(workspaceId) : null) ?? null;
-    if (runtime === "codex") return { entries: this.resolve(this.candidates(null).filter((c) => c.source === "studio"), [this.global().on ?? {}]), perSession: false };
+    if (runtime === "codex") return { entries: this.codexEntries(ws), perSession: false };
     return { entries: this.resolve(this.candidates(ws), [this.global().on ?? {}, ws ? this.projectChoices(ws.id) : {}, this.inherited(taskId) ?? {}]), perSession: true };
   }
 
@@ -268,7 +387,8 @@ export class McpFeature extends Feature {
       const c = byName.get(e.name);
       if (!c) continue;
       if (c.source === "studio") {
-        if (e.on && c.serverId) out.explicit[e.name] = this.withSecrets(c.serverId);
+        if (e.on && c.serverId && !c.provider) out.explicit[e.name] = this.withSecrets(c.serverId);
+        else if (native && loadLocal && c.workspaceId) out.deny.push(e.name);
         continue;
       }
       if (!loadLocal) continue;
@@ -284,17 +404,25 @@ export class McpFeature extends Feature {
   codexServers(): Record<string, McpServerSpec> {
     const on = this.global().on ?? {};
     const out: Record<string, McpServerSpec> = {};
-    for (const s of this.stored()) if (on[s.name] ?? s.on) out[s.name] = this.withSecrets(s.id);
+    for (const s of this.stored()) if (!s.workspaceId && (on[s.name] ?? s.on)) out[s.name] = this.withSecrets(s.id);
     return out;
   }
 
   /** Statuses a Claude session reported (its init message): kept as each server's last known state. */
   noteStatus(sessionId: Id, list: ReadonlyArray<{ name: string; status: string; source?: string; error?: string }>): void {
+    const session = this.store.getSession(sessionId);
+    const projectServers = session ? this.stored().filter((s) => s.workspaceId === session.workspaceId) : [];
     const seen = this.statuses();
     const at = new Date().toISOString();
     let changed = false;
     for (const x of list) {
       if (!x.name || x.name === AMO_MCP_SERVER_NAME) continue;
+      const scoped = projectServers.find((s) => s.name === x.name);
+      if (scoped) {
+        if (!scoped.provider) this.setScopedStatus(scoped, { status: x.status, ...(x.source ? { source: x.source } : {}), at });
+        changed = true;
+        continue;
+      }
       const before = seen[x.name];
       const next: McpServerStatusSeen = { status: x.status, ...(x.error ? { error: x.error } : {}), ...(x.source ? { source: x.source } : {}), at };
       if (before && before.status === next.status && before.source === next.source && before.error === next.error && Date.parse(at) - Date.parse(before.at) < 3_600_000) continue;
@@ -330,7 +458,9 @@ export class McpFeature extends Feature {
       taken.add(c.name);
       out.push(c);
     };
-    for (const s of this.stored()) add({ name: s.name, source: "studio", spec: s.spec, serverId: s.id, defaultOn: s.on, ...(s.note ? { note: s.note } : {}) });
+    const stored = this.stored();
+    const scoped = ws && !isCommon(ws) ? stored.filter((s) => s.workspaceId === ws.id) : [];
+    for (const s of [...scoped, ...stored.filter((s) => !s.workspaceId)]) add({ name: s.name, source: "studio", spec: s.spec, serverId: s.id, defaultOn: s.on, ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}), ...(s.provider ? { provider: s.provider } : {}), ...(s.note ? { note: s.note } : {}) });
     if (!this.loadLocal()) return out;
     const person = (s: LocalMcpServer): Candidate => {
       const off = MCP_OFF_BY_DEFAULT[s.name];
@@ -351,6 +481,13 @@ export class McpFeature extends Feature {
     return out;
   }
 
+  /** Ordinary project MCP cannot be passed to Codex's shared app-server. Host-managed tools use the caller's identity. */
+  private codexEntries(ws: Workspace | null): McpEntry[] {
+    const managed = ws ? this.resolve(this.candidates(ws).filter((c) => c.provider), [{}, this.projectChoices(ws.id)]) : [];
+    const globalEntries = this.resolve(this.candidates(null).filter((c) => c.source === "studio"), [this.global().on ?? {}]);
+    return [...managed, ...globalEntries.filter((e) => !managed.some((m) => m.name === e.name))];
+  }
+
   /** Each candidate through the levels (outermost first): `on` is the last level's, `inherited` the one before it. */
   private resolve(candidates: Candidate[], levels: ReadonlyArray<Record<string, boolean>>): McpEntry[] {
     const statuses = this.statuses();
@@ -359,16 +496,19 @@ export class McpFeature extends Feature {
       let inherited = on;
       levels.forEach((level, i) => {
         if (i === levels.length - 1) inherited = on;
-        if (level[c.name] !== undefined) on = level[c.name]!;
+        if ((i > 0 || !c.workspaceId) && Object.hasOwn(level, c.name)) on = level[c.name]!;
       });
-      const own = levels[levels.length - 1]?.[c.name];
-      const status = statuses[c.name];
+      const last = levels[levels.length - 1];
+      const own = last && Object.hasOwn(last, c.name) ? last[c.name] : undefined;
+      const status = c.workspaceId && c.serverId ? this.scopedStatuses(c.workspaceId)[c.serverId] : statuses[c.name];
       return {
         name: c.name,
         source: c.source,
         summary: c.spec ? mcpSummary(c.spec) : "",
         ...(c.spec ? { type: c.spec.type } : {}),
         ...(c.serverId ? { serverId: c.serverId } : {}),
+        ...(c.workspaceId ? { workspaceId: c.workspaceId } : {}),
+        ...(c.provider ? { provider: c.provider } : {}),
         on,
         inherited,
         ...(own !== undefined ? { choice: own } : {}),
@@ -390,14 +530,28 @@ export class McpFeature extends Feature {
     return readJson<Record<string, McpServerStatusSeen>>(this.store.getKv(STATUS_KEY)?.value) ?? {};
   }
 
+  private scopedStatuses(workspaceId: Id): Record<Id, McpServerStatusSeen> {
+    return readJson<Record<Id, McpServerStatusSeen>>(this.store.getKv(projectStatusKey(workspaceId))?.value) ?? {};
+  }
+
+  private setScopedStatus(server: StoredServer, status?: McpServerStatusSeen): void {
+    if (!server.workspaceId) return;
+    const statuses = this.scopedStatuses(server.workspaceId);
+    if (status) statuses[server.id] = status;
+    else delete statuses[server.id];
+    const key = projectStatusKey(server.workspaceId);
+    if (Object.keys(statuses).length) this.store.setKv(key, JSON.stringify(statuses));
+    else this.store.deleteKv(key);
+  }
+
   private stored(): StoredServer[] {
     const list = readJson<StoredServer[]>(this.store.getKv(SERVERS_KEY)?.value);
     return Array.isArray(list) ? list : [];
   }
 
-  private save(list: StoredServer[]): void {
+  private save(list: StoredServer[], workspaceId?: Id): void {
     this.store.setKv(SERVERS_KEY, JSON.stringify(list));
-    this.changed({});
+    this.changed(workspaceId ? { workspaceId } : {});
   }
 
   /** Tells the UI, and the runtimes, which apply what changed to the sessions they have running. */
@@ -417,6 +571,7 @@ export class McpFeature extends Feature {
   }
 
   private projectWorkspace(id: Id): Workspace {
+    if (typeof id !== "string" || !id) throw new HostError("bad_request", "请选择一个项目");
     const ws = this.requireWorkspace(id);
     if (isCommon(ws)) throw new HostError("bad_request", "公共空间没有项目级的 MCP 设置");
     return ws;
@@ -427,7 +582,7 @@ export class McpFeature extends Feature {
     if (typeof value !== "string" || !value.trim()) throw new HostError("bad_request", "MCP 要有名字");
     const name = value.trim();
     if (name.length > MCP_LIMITS.name || !/^[A-Za-z0-9_-]+$/.test(name)) throw new HostError("bad_request", `名字只能用英文字母、数字、_ 和 -，最长 ${MCP_LIMITS.name} 个字符`);
-    if (name === AMO_MCP_SERVER_NAME) throw new HostError("bad_request", "amo 是 Studio 自己的 MCP，换个名字");
+    if (name === AMO_MCP_SERVER_NAME || Object.hasOwn(Object.prototype, name)) throw new HostError("bad_request", `${name} 是 Studio 自己使用的名字，换个名字`);
     if (others.some((s) => s.name === name)) throw new HostError("conflict", `已经有叫 ${name} 的 MCP 了`);
     return name;
   }
@@ -435,6 +590,15 @@ export class McpFeature extends Feature {
   private secretStore(): CredentialStore | null {
     const c = this.options.credentials;
     return c && "write" in c ? c : null;
+  }
+
+  private removeCredential(server: StoredServer): void {
+    if (!server.spec.env && !server.spec.headers) return;
+    try {
+      this.secretStore()?.remove(secretId(server.id));
+    } catch {
+      // Values can be empty placeholders, in which case there is no OS entry to remove.
+    }
   }
 
   /** The stored secrets of a server. */
@@ -457,12 +621,14 @@ export class McpFeature extends Feature {
     delete server.secrets;
     const secrets = { ...(env ? { env } : {}), ...(headers ? { headers } : {}) };
     const store = this.secretStore();
-    const has = Object.keys(secrets).length > 0;
+    const has = Object.values(env ?? {}).some(Boolean) || Object.values(headers ?? {}).some(Boolean);
     try {
+      if (has && server.workspaceId && !store) throw new Error("missing credential store");
       if (has) store?.write(secretId(server.id), JSON.stringify(secrets));
-      else store?.remove(secretId(server.id));
+      else if (before && (Object.values(before.env ?? {}).some(Boolean) || Object.values(before.headers ?? {}).some(Boolean))) store?.remove(secretId(server.id));
       if (has && !store) server.secrets = secrets;
     } catch {
+      if (server.workspaceId) throw new HostError("runtime_error", "系统凭据管理器不可用，项目密钥未保存");
       // No credential store here (not Windows): kept with the server in the data folder, as Claude Code keeps its own.
       if (has) server.secrets = secrets;
     }
@@ -528,10 +694,34 @@ function note(v: unknown): string {
 }
 
 /** A spec from the UI or an agent: an `mcpServers` entry (Claude Code's shape). */
-function spec(v: unknown): McpServerSpec {
+function spec(v: unknown, server: StudioMcpServer): McpServerSpec {
   const parsed = parseSpec(v);
   if (!parsed) throw new HostError("bad_request", "MCP 配置不对：本地程序要有 command，远程的要有 url（type 为 http 或 sse）");
+  if (server.provider === "appsflyer") return appsFlyerSpec(parsed);
+  if (server.provider === "figma-desktop") return figmaDesktopSpec(parsed);
+  if (server.workspaceId && parsed.url) {
+    let url: URL;
+    try {
+      url = new URL(parsed.url);
+    } catch {
+      throw new HostError("bad_request", "项目 MCP 要填写完整的 HTTP 或 HTTPS 地址");
+    }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HostError("bad_request", "项目 MCP 的地址使用 HTTP 或 HTTPS，且不能带账号、查询参数或片段。请把密钥填在 headers 或 env 中");
+    if (url.hostname === new URL(APPSFLYER_URL).hostname) throw new HostError("bad_request", "请用编辑项目中的 AppsFlyer 只读连接添加此地址");
+    if (url.href === FIGMA_DESKTOP_URL) throw new HostError("bad_request", "请用编辑项目中的 Figma 桌面只读连接添加此地址");
+  }
   return parsed;
+}
+
+function figmaFailure(error: unknown): string {
+  return error instanceof HostError ? error.message : "连不上 Figma 桌面 MCP，请打开桌面应用并在开发模式启用 MCP";
+}
+
+function sameReceiver(before: McpServerSpec, after: McpServerSpec): boolean {
+  if (before.type !== after.type) return false;
+  return before.type === "stdio"
+    ? before.command === after.command && JSON.stringify(before.args ?? []) === JSON.stringify(after.args ?? [])
+    : before.url === after.url;
 }
 
 /**

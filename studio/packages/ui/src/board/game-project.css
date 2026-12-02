@@ -1,0 +1,14 @@
+.game-project-backdrop.confirm-backdrop { align-items: center; padding: 12px; }
+.game-project.confirm-modal { width: min(760px, 94vw); max-height: min(90vh, calc(100vh - 24px)); }
+.game-project-body { min-height: 0; overflow: auto; padding: 2px; }
+.game-project-tabs, .game-project-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.game-project-row > strong { flex: 1; }
+.game-project-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.game-project-card code, .game-project-log { overflow-wrap: anywhere; white-space: pre-wrap; }
+.game-project-card button { align-self: flex-start; }
+.game-project-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 8px; }
+.game-project .field { min-width: 0; }
+.game-project textarea { resize: vertical; font-family: var(--font-code); }
+.game-project-log, .game-project-results { max-height: 240px; overflow: auto; margin: 0; }
+.game-project-diff { width: 100%; border-collapse: collapse; font-size: 12px; }
+.game-project-diff :is(td, th) { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }

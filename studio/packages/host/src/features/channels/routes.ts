@@ -9,6 +9,7 @@ export function channelsRoutes(service: HostService): Route[] {
     route("GET /api/claude-code", () => service.channels.claudeCode()),
     route("POST /api/claude-code/check", () => service.channels.checkClaudeCode()),
     route("POST /api/channels", ({ body }) => service.channels.create(obj(body) as ChannelInput)),
+    route("POST /api/channels/refresh-models", () => service.channels.refreshModels()),
     route("POST /api/channels/balance-test", ({ body }) => service.channels.testBalance(obj(body))),
     route("POST /api/channels/models-test", ({ body }) => service.channels.siteModels(obj(body))),
     route("PATCH /api/channels/:id", ({ params, body }) => service.channels.update(params.id!, obj(body) as ChannelInput)),

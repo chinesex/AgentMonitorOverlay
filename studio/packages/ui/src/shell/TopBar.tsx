@@ -5,6 +5,7 @@ import { showToast } from "../lib/toast.js";
 import type { AnyViewDef, View } from "./views.js";
 import { RemoteIcon } from "./BackButton.js";
 import { WindowControls } from "./WindowControls.js";
+import { setThemePref } from "../lib/theme.js";
 
 /** Focus window on/off, mirrored from the Electron shell (absent in a plain browser). */
 export function useFocusToggle(): { on: boolean; available: boolean; set(on: boolean): void } {
@@ -53,7 +54,7 @@ export function TopBar({
     <header className="topbar">
       <div className="brand">
         <img className={mark.includes("/mascot/") ? "brand-mark mascot" : "brand-mark"} src={mark} alt="" aria-hidden="true" data-testid="brand-mark" />
-        <span className="brand-name">AMO Studio</span>
+        <span className="brand-name">XPlatform</span>
         {scopeName && (
           <>
             <span className="brand-sep">/</span>
@@ -155,6 +156,16 @@ export function TopBar({
       )}
       {/* 置顶 (stage 14) is gone (2026-10-31, 问题 #4: the workbench never needs to float); the viewer and Git Review keep theirs. */}
       {/* 2026-10-29: × only hides the window; Studio and the sessions go on in the tray (完全退出 is in the tray's menu). */}
+      <button type="button" className="tb-btn icon" title="切换黑白主题" aria-label="切换黑白主题" data-testid="theme-toggle" onClick={() => {
+        const theme = document.documentElement.dataset.theme;
+        const dark = theme ? theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        setThemePref(dark ? "light" : "dark");
+      }}>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <path d="M8 2.25a5.75 5.75 0 0 1 0 11.5Z" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
       <WindowControls closeTitle="关闭窗口（Studio 留在托盘里，会话继续；完全退出在托盘图标的右键菜单里）" />
     </header>
   );

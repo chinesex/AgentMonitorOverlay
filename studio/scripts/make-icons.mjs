@@ -1,6 +1,7 @@
 // The icons the programs ship. Uses the installed Edge through Playwright; run after changing a source:
 //   node scripts/make-icons.mjs          every program's icon, and 「AMO 娘」's
-//   node scripts/make-icons.mjs --relay  only AMO 中转's (its shell is released on its own)
+//   node scripts/make-icons.mjs --relay   only AMO 中转's
+//   node scripts/make-icons.mjs --studio  only XPlatform's
 // - Each tool's own icon (2026-10-28, the user's pick 方向一「取景框」): design/icon/tools/<tool>.svg is the full drawing,
 //   used from 32 px up; <tool>-small.svg is the 16–24 px cut (heavier corners at the edge, a bigger tile). Per tool:
 //   - Studio: the UI's icon.svg (ui/public: favicon, Focus, the running mark in the conversation), the window icon
@@ -22,11 +23,13 @@ import { chromium } from "playwright";
 
 const studio = join(dirname(fileURLToPath(import.meta.url)), "..");
 const relayOnly = process.argv.includes("--relay");
+const studioOnly = process.argv.includes("--studio");
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 const SMALL_UP_TO = 24;
 const TRAY_SIZES = [16, 20, 24, 32];
 
-const browser = await chromium.launch({ channel: "msedge" });
+const executablePath = process.env.AMO_ICON_CHROMIUM;
+const browser = await chromium.launch(executablePath ? { executablePath } : { channel: "msedge" });
 const page = await browser.newPage();
 async function render(size, svg) {
   await page.setViewportSize({ width: size, height: size });
@@ -76,6 +79,21 @@ async function trayPngs(t, dir) {
   for (const size of TRAY_SIZES) writeFileSync(join(dir, `icon-${size}.png`), await t.png(size));
 }
 
+if (!relayOnly) {
+  // XPlatform.
+  const studioIcon = tool("studio");
+  writeFileSync(join(studio, "design", "icon", "viewfinder-512.png"), await studioIcon.png(512));
+  writeFileSync(join(assets("app"), "icon.png"), await studioIcon.png(256));
+  writeFileSync(join(assets("app"), "icon.ico"), await ico(studioIcon));
+  await trayPngs(studioIcon, assets("app"));
+  copyFileSync(studioIcon.svgPath, join(studio, "packages", "ui", "public", "icon.svg"));
+}
+if (studioOnly && !relayOnly) {
+  await browser.close();
+  console.log(`XPlatform icons written: ${ICO_SIZES.join(", ")} px`);
+  process.exit(0);
+}
+
 // AMO 中转.
 const relay = tool("relay");
 const relayAssets = assets("relay-app");
@@ -91,14 +109,6 @@ if (relayOnly) {
   console.log(`AMO 中转 icons written: ${ICO_SIZES.join(", ")} px`);
   process.exit(0);
 }
-
-// AMO Studio.
-const studioIcon = tool("studio");
-writeFileSync(join(studio, "design", "icon", "viewfinder-512.png"), await studioIcon.png(512));
-writeFileSync(join(assets("app"), "icon.png"), await studioIcon.png(256));
-writeFileSync(join(assets("app"), "icon.ico"), await ico(studioIcon));
-await trayPngs(studioIcon, assets("app"));
-copyFileSync(studioIcon.svgPath, join(studio, "packages", "ui", "public", "icon.svg"));
 
 // AMO Reviewer.
 const reviewer = tool("reviewer");

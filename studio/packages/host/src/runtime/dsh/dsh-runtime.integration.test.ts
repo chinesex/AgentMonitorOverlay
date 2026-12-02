@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CredentialStatus, DshStatus, ModelProfile, ProfileChoices, Session, SessionItem, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
-import { fakeAcpAgent, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
+import type { ChannelModelRefresh, CredentialStatus, DshStatus, ModelChannel, ModelProfile, ProfileChoices, Session, SessionItem, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
+import { fakeAcpAgent, listenInStudioRange, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
 import { startHost, type RunningHost } from "../../host-process.js";
 import { FakeServers } from "../codex/fake-servers.test-support.js";
 import { StaticCredentialReader } from "../credentials.js";
@@ -451,6 +452,32 @@ describe("DSH runtime", () => {
     // The built-in DeepSeek still offers DSH's own models.
     const builtin = await call<ProfileChoices>(host, "GET", "/api/profiles/dsh-deepseek/choices");
     expect(builtin.models.map((m) => m.label)).toEqual(["deepseek-v4-flash", "DeepSeek-V4.1-Flash", "DeepSeek-V4-Pro"]);
+  });
+
+  it("refreshes a relay catalog without changing its default and runs a newly advertised model in the existing session", async () => {
+    const relay = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "deepseek/deepseek-new" }, { id: "gpt-model" }] })));
+    const port = await listenInStudioRange(relay);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const host = await boot();
+      const channel = await call<ModelChannel>(host, "POST", "/api/channels", { kind: "dsh", label: "中转", baseUrl, key: "test-dsh-key", models: ["deepseek/deepseek-v4-pro"] });
+      const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+      const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", { title: "中转选新型号", workspaceId: ws.id, firstSession: { profileId: channel.id, text: "[[endpoint]]" } });
+      await idle(host, session.id);
+
+      const refreshed = await call<ChannelModelRefresh[]>(host, "POST", "/api/channels/refresh-models");
+      expect(refreshed).toContainEqual(expect.objectContaining({ profileId: channel.id, status: "updated", count: 1 }));
+      expect(refreshed).toContainEqual(expect.objectContaining({ profileId: "dsh-deepseek", status: "updated", source: "dsh" }));
+      const choices = await call<ProfileChoices>(host, "GET", `/api/profiles/${channel.id}/choices`);
+      expect(choices.models.map((m) => [m.id, !!m.isDefault])).toEqual([["deepseek-official/deepseek/deepseek-v4-pro", true], ["deepseek-official/deepseek/deepseek-new", false]]);
+      expect(await call<ModelChannel[]>(host, "GET", "/api/channels")).toContainEqual(channel);
+      await call(host, "PATCH", `/api/sessions/${session.id}/options`, { model: "deepseek-official/deepseek/deepseek-new" });
+      await call(host, "POST", `/api/sessions/${session.id}/messages`, { text: "[[endpoint]]" });
+      await until(() => items(host, session.id), (list) => replies(list).length === 2);
+      expect(replies(await items(host, session.id)).at(-1)).toContain('model=["deepseek-official","deepseek/deepseek-new"]');
+    } finally {
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
+    }
   });
 
   it("完全访问 chosen mid-turn counts at once (what waits is granted, and what DSH asks after), and the process restarts with it once the turn ends (2026-10-19, 10-22)", async () => {

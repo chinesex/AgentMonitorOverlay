@@ -148,12 +148,19 @@ export interface ChannelBalance {
   checkedAt: Timestamp;
 }
 
+/** Result of asking one channel for its model catalog. */
+export type ChannelModelRefresh = { profileId: Id; label: string } & (
+  | { status: "updated"; count: number; source: "provider" | "codex" | "claude" | "dsh" }
+  | { status: "unsupported" | "failed"; message: string }
+);
+
 // ---- Host routes (declared here, part of api.ts's HostRoutes) --------------------------------------------------
 
 /** 设置 → 模型 (2026-10-15): the person's own channels, hiding a channel from the pickers, balances. */
 export interface ChannelRoutes {
   "GET /api/channels": { req: void; res: ModelChannel[] };
   "POST /api/channels": { req: ChannelInput; res: ModelChannel };
+  "POST /api/channels/refresh-models": { req: void; res: ChannelModelRefresh[] };
   "PATCH /api/channels/:id": { req: ChannelInput; res: ModelChannel };
   /** Only a channel no session uses; otherwise hide it. */
   "DELETE /api/channels/:id": { req: void; res: { ok: true } };

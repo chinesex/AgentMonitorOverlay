@@ -12,6 +12,16 @@ export function mcpRoutes(service: HostService): Route[] {
     route("DELETE /api/mcp/servers/:id", ({ params }) => (service.mcp.remove(params.id!), { ok: true })),
     route("GET /api/mcp/projects/:id", ({ params }) => service.mcp.project(params.id!)),
     route("PUT /api/mcp/projects/:id", ({ params, body }) => service.mcp.setProject(params.id!, obj(body))),
+    route("POST /api/mcp/projects/:id/check", ({ params, body }) => {
+      const { serverId } = obj(body);
+      if (typeof serverId !== "string" || !serverId) throw new HostError("bad_request", "请选择要检查的 MCP 连接");
+      return service.mcp.checkProjectConnection(params.id!, serverId);
+    }),
+    route("POST /api/mcp/projects/:id/figma-selection", ({ params, body }) => {
+      const { figmaUrl } = obj(body);
+      if (typeof figmaUrl !== "string" || !figmaUrl) throw new HostError("bad_request", "请先确认 Figma 项目链接和桌面选区");
+      return service.mcp.figmaSelection(params.id!, figmaUrl);
+    }),
     // A remote task's copy (2026-11-17): its session's MCP is the computer's it runs on, read and changed there.
     route("GET /api/sessions/:id/mcp", ({ params }) => (service.store.getSession(params.id!)?.runtime === "remote" ? service.remote.copies.sessionMcp(params.id!) : service.mcp.session(params.id!))),
     // 新会话 / 新任务 (2026-11-17): a task's new session (a remote task's copy: read on the computer it runs on), or a new

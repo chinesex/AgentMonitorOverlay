@@ -1,12 +1,47 @@
 import { existsSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { CanvasDoc, Id, Session, Task, Workspace } from "@amo-studio/protocol";
 import { isCommon } from "@amo-studio/protocol";
 import { HostError, sessionMoving } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
+import { ProjectBuilds } from "./builds.js";
+import { readGameProjectSettings, writeGameProjectSettings } from "./game-project.js";
 
 /** Projects (workspaces): registering, archiving and removing them. */
-export class ProjectsFeature extends Feature<"tasks"> {
+export class ProjectsFeature extends Feature<"mcp" | "tasks"> {
+  private builds: ProjectBuilds | undefined;
+
+  get gameDataDir(): string {
+    if (this.store.path === ":memory:") throw new HostError("bad_request", "游戏工作台需要持久数据目录");
+    return dirname(this.store.path);
+  }
+
+  get gameBuilds(): ProjectBuilds {
+    return this.builds ??= new ProjectBuilds(this.gameDataDir);
+  }
+
+  gameBuildCount(): number {
+    return this.builds?.pendingCount ?? 0;
+  }
+
+  async stopGameBuilds(): Promise<void> {
+    await this.builds?.close();
+  }
+
+  gameWorkspace(id: Id): Workspace {
+    const workspace = this.requireLiveWorkspace(id);
+    if (isCommon(workspace)) throw new HostError("bad_request", "请先选择游戏项目");
+    return workspace;
+  }
+
+  gameSettings(id: Id) {
+    return readGameProjectSettings(this.store, this.gameWorkspace(id).id);
+  }
+
+  saveGameSettings(id: Id, input: unknown) {
+    return writeGameProjectSettings(this.store, this.gameWorkspace(id).id, input);
+  }
+
   addWorkspace(input: { path: string; name?: string }): Workspace {
     if (!input.path?.trim()) throw new HostError("bad_request", "path is required");
     const path = resolve(input.path.trim());
@@ -137,6 +172,7 @@ export class ProjectsFeature extends Feature<"tasks"> {
 
   /** Todos, topics and canvas groups only point at a workspace as a hint; drop the hint rather than leave it dangling. */
   dropHints(id: Id): void {
+    this.f.mcp.removeOwnedProject(id);
     for (const todo of this.store.listTodos().filter((t) => t.workspaceId === id)) {
       const next = { ...todo, workspaceId: null };
       this.store.putTodo(next);

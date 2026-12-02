@@ -42,7 +42,11 @@ export function loadChoices(link: HostLink, profileId: string): Promise<ProfileC
   let p = cache.get(profileId);
   if (!p) {
     p = call(link, "GET /api/profiles/:id/choices", { id: profileId });
-    p.then((c) => writeStoredJson(storedKey(profileId), c), () => cache.delete(profileId));
+    const request = p;
+    request.then(
+      (c) => { if (cache.get(profileId) === request) writeStoredJson(storedKey(profileId), c); },
+      () => { if (cache.get(profileId) === request) cache.delete(profileId); },
+    );
     cache.set(profileId, p);
   }
   return p;

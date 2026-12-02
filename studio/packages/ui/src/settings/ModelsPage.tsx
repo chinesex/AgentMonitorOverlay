@@ -1,6 +1,6 @@
 import { useState } from "react";
-import type { ChannelKind, ModelChannel, StudioSettings } from "@amo-studio/protocol";
-import type { HostLink } from "../host/client.js";
+import type { ChannelKind, ChannelModelRefresh, ModelChannel, StudioSettings } from "@amo-studio/protocol";
+import { call, HostApiError, type HostLink } from "../host/client.js";
 import { CredentialMessage, useCredentials, type SettingsMessage } from "./CredentialsSection.js";
 import { PresetsSection } from "./PresetsSection.js";
 import { ChannelNavItem, ChannelPage, SCHEME, useChannels } from "./ChannelsSection.js";
@@ -31,6 +31,13 @@ type View = { kind: "channel"; id: string } | { kind: "quick" } | { kind: "prese
 /** What was open last: 设置 opens on it again (for this window). */
 let lastView: View | null = null;
 
+const SOURCE_LABEL: Record<Extract<ChannelModelRefresh, { status: "updated" }>["source"], string> = {
+  provider: "渠道接口",
+  codex: "Codex 当前目录",
+  claude: "Claude Code",
+  dsh: "本机 DSH",
+};
+
 export function ModelsPage({ link, settings }: { link: HostLink; settings: StudioSettings | null }) {
   const [list] = useCredentials(link);
   const profiles = useProfiles(link);
@@ -42,6 +49,9 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
   };
   const [dialog, setDialog] = useState<{ channel: ModelChannel | null; kind: ChannelKind } | null>(null);
   const [message, setMessage] = useState<SettingsMessage>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [results, setResults] = useState<ChannelModelRefresh[] | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   if (!profiles) return <span className="settings-hint">正在读取渠道…</span>;
 
   const builtin = profiles.filter((p) => !p.custom);
@@ -69,9 +79,25 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     setMessage(null);
   };
 
+  async function refreshModels() {
+    setRefreshing(true);
+    setResults(null);
+    setRefreshError(null);
+    try {
+      setResults(await call(link, "POST /api/channels/refresh-models"));
+    } catch (err) {
+      setRefreshError(err instanceof HostApiError ? err.message : String(err));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   return (
     <div className="models-layout">
       <nav className="models-nav" aria-label="渠道">
+        <button type="button" className="btn-primary small models-refresh" disabled={refreshing || !profiles.length} onClick={() => void refreshModels()} data-testid="models-refresh">
+          {refreshing ? "正在获取型号…" : "一键获取最新型号"}
+        </button>
         <span className="models-nav-group">支持的渠道</span>
         {builtin.map((p) => (
           <ChannelNavItem key={p.id} profile={p} channel={undefined} selected={current.kind === "channel" && current.id === p.id} onSelect={() => select({ kind: "channel", id: p.id })} />
@@ -94,6 +120,22 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
         </button>
       </nav>
       <div className="models-detail" key={current.kind === "channel" ? current.id : current.kind}>
+        {refreshError && <span className="form-error" role="alert">{refreshError}</span>}
+        {results && (
+          <details className="models-refresh-results" open data-testid="models-refresh-results">
+            <summary><span role="status">已获取 {results.filter((result) => result.status === "updated").length}/{results.length} 个渠道的型号</span></summary>
+            <ul>
+              {results.map((result) => (
+                <li key={result.profileId}>
+                  <b>{result.label}</b>
+                  <span className={result.status === "failed" ? "form-error" : "settings-hint"}>
+                    {result.status === "updated" ? `${SOURCE_LABEL[result.source]}返回 ${result.count} 个型号` : result.message}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         <CredentialMessage message={message} />
         {profile && (
           <ChannelPage

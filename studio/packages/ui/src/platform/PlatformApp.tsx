@@ -555,7 +555,7 @@ function ToolRow({ tool: t, connection, writable, onNeedStudioDir, onChangelog }
       kind: "primary",
       run: () => void call("restartStudio"),
       disabled: st.restarting || st.restart === "busy",
-      title: st.restart === "busy" ? `${st.sessions} 个会话进行中，停下后再重启` : "关掉正在运行的 Studio 和它的后台，再用已装的版本打开",
+      title: st.restart === "busy" ? `${st.sessions} 项工作正在进行或排队，结束后再重启` : "关掉正在运行的 Studio 和它的后台，再用已装的版本打开",
     });
 
   // The rest in 「⋯」 (2026-10-28, the user: going back a version is not shown on the card): 换成, 回到, 卸载.

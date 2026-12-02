@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ModelOption, PermissionOption } from "@amo-studio/protocol";
+import type { ModelOption, ModelProfile, PermissionOption, ProfileChoices } from "@amo-studio/protocol";
 
 // What each CLI lets a session choose besides the profile: permission settings (named as the CLIs name them) and,
 // where the CLI cannot be asked, built-in model lists. Codex lists its models through app-server `model/list`;
@@ -110,6 +110,16 @@ export const GLM_MODELS: ModelOption[] = [
   { id: "glm-5.2", label: "GLM-5.2", efforts: CLAUDE_EFFORTS },
   { id: "glm-4.7", label: "GLM-4.7", efforts: CLAUDE_EFFORTS },
 ];
+
+/** A site's ids supersede generic CLI names. Keep the configured default and metadata the runtime already knows. */
+export function providerModelChoices(choices: ProfileChoices, profile: ModelProfile, advertised: readonly string[]): ProfileChoices {
+  if (profile.runtime === "dsh") return { ...choices, source: "provider" }; // Its runtime builds the runnable list from the catalog patch.
+  const known = new Map(choices.models.map((m) => [m.id, m]));
+  const models = advertised.map((id) => known.get(id) ?? { id, label: id, efforts: [] });
+  const pinned = profile.model ? known.get(profile.model) ?? { id: profile.model, label: profile.model, efforts: [], isDefault: true } : choices.models.find((m) => m.isDefault);
+  if (pinned && !advertised.includes(pinned.id)) models.unshift(pinned);
+  return { ...choices, models, source: "provider" };
+}
 
 
 // ---- DeepSeek Harness (stage 17) --------------------------------------------------------------------------------

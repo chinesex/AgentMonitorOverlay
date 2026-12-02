@@ -1,6 +1,6 @@
-# AMO Studio
+# XPlatform
 
-AMO Studio 是一个 Windows 桌面工作台，用来推进有 AI agent 参与的项目：人决定做什么、批准什么，agent 在会话里干活。看板管任务，画布看全局，每个任务下面可以开多个和模型的会话（Codex、Claude、DeepSeek）。对话、审批、看改动、写批注，都在同一个工作台里完成。
+XPlatform 是一个 Windows 桌面工作台，用来推进有 AI agent 参与的项目：人决定做什么、批准什么，agent 在会话里干活。看板管任务，画布看全局，每个任务下面可以开多个和模型的会话（Codex、Claude、DeepSeek）。对话、审批、看改动、写批注，都在同一个工作台里完成。
 
 随它一起的还有两个可以单独使用的小程序：**AMO Reviewer**（Git Review 和查看器）和 **AMO 便签**。
 
@@ -11,6 +11,15 @@ AMO Studio 是一个 Windows 桌面工作台，用来推进有 AI agent 参与�
 ![看板](docs/images/board.png)
 
 ## 功能一览
+
+### 游戏工作台
+
+在项目菜单选择「编辑项目 → 打开游戏工作台」。每个项目有自己的市场配置、Android 构建历史和表格版本。
+
+- **Unity 编辑器出包**：在 Unity 完成 Android 构建，再归档项目目录内的 APK 或 AAB。命令行构建可另外保存可执行文件、参数和环境变量，脚本从 `AMO_BUILD_OUTPUT_DIR` 取得本次产物目录。
+- **市场和表格**：保存语言、回退语言、币种、时区和活动时间。将 Excel 或 Google Sheets 导出为 UTF-8 CSV，即可和工程里的原表对照，也可直接用 JSON。确认后生成候选文件与原表备份。
+- **项目 MCP**：在「编辑项目 → MCP」绑定本项目使用的连接。AppsFlyer App ID 和 Figma 文件链接在游戏工作台的「项目配置」里填写。
+- **主题**：顶栏的黑白圆形按钮切换深浅主题，设置里也可以选择跟随系统。
 
 ### 看板：任务和会话
 
@@ -80,7 +89,7 @@ agent 改完代码，可以把要你看的东西放进一个窗口：未提交�
 
 | 文件 | 内容 |
 |---|---|
-| `AMO-Studio-<版本>-portable.zip` | 完整的工作台，包含 AMO Reviewer 和 AMO 便签 |
+| `XPlatform-<版本>-portable.zip` | 完整的工作台，包含 AMO Reviewer 和 AMO 便签 |
 | `AMO-Reviewer-<版本>-portable.zip` | 只有 AMO Reviewer |
 | `AMO-Notes-<版本>-portable.zip` | 只有 AMO 便签 |
 
@@ -94,7 +103,7 @@ agent 改完代码，可以把要你看的东西放进一个窗口：未提交�
 - **Claude**（通过 Claude Agent SDK）：你自己的 Claude 订阅（默认用本机 Claude Code 的登录，也可以改用 `claude setup-token` 生成的令牌），或 GLM 等兼容渠道。需要先装好 Claude Code（PowerShell 里运行 `irm https://claude.ai/install.ps1 | iex`），Portable 版不自带；没装时这些渠道在 设置 → 模型 里显示为不可用。
 - **DSH · DeepSeek**：用你本机的 DeepSeek Harness 源码运行。
 
-渠道和密钥在 设置 → 模型 里配置。
+渠道和密钥在「设置 → 模型」里配置。点击「一键获取最新型号」可刷新各渠道的可用列表。
 
 ## 从源码运行
 

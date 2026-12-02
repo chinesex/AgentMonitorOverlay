@@ -626,7 +626,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     const permissions = provider?.baseUrl ? CLAUDE_PERMISSIONS.map((p) => (p.id === "auto" ? { ...p, unavailable: "只有 Anthropic 的 Claude 能用（第三方模型没有这个分类器）" } : p)) : CLAUDE_PERMISSIONS;
     const base = { profileId, permissions, defaultPermission: CLAUDE_DEFAULT_PERMISSION };
     if (provider?.models) return { ...base, models: provider.models.map((m) => ({ ...m, ...(m.id === profile.model ? { isDefault: true } : {}) })), source: "builtin" };
-    const cacheKey = `${profileId}|${this.newHome(profile).login}|${this.isSubscription(profile) ? this.accounts.currentId() : ""}`;
+    const cacheKey = this.modelCacheKey(profile);
     const cached = this.modelCache.get(cacheKey);
     // An older list is answered at once and asked again behind it: asking starts a CLI, seconds that 开始 and 新会话
     // waited for (2026-10-23).
@@ -642,6 +642,17 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     }
   }
 
+  async refreshModels(profileId: Id): Promise<number | null> {
+    const profile = this.profile(profileId);
+    const provider = profile.provider ? this.options.providers[profile.provider] : undefined;
+    if (provider?.baseUrl || provider?.models) return null;
+    return (await this.askModelsFor(profile, this.modelCacheKey(profile))).length;
+  }
+
+  private modelCacheKey(profile: ModelProfile): string {
+    return `${profile.id}|${this.newHome(profile).login}|${this.isSubscription(profile) ? this.accounts.currentId() : ""}`;
+  }
+
   /** Asks the CLI for the profile's models into the cache; one ask at a time per profile and login. */
   private async askModelsFor(profile: ModelProfile, cacheKey: string): Promise<ModelOption[]> {
     let asking = this.askingModels.get(cacheKey);
@@ -651,6 +662,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
       this.askingModels.set(cacheKey, asking);
     }
     const models = await asking;
+    if (!models.length) throw new Error("Claude Code 没有返回型号");
     this.modelCache.set(cacheKey, { at: Date.now(), models });
     return models;
   }

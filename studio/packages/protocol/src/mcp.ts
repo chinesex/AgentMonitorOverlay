@@ -33,9 +33,13 @@ export const MCP_LIMITS = { servers: 50, name: 64 } as const;
 export interface StudioMcpServer {
   id: Id;
   name: string;
+  /** When present, only this project can use the server. */
+  workspaceId?: Id;
+  /** Built-in provider whose calls run through the Host. */
+  provider?: "appsflyer" | "figma-desktop";
   /** env and header values are MCP_SECRET_MASK in what the Host returns. */
   spec: McpServerSpec;
-  /** On by default everywhere (projects and sessions may still turn it off). */
+  /** On by default within its scope. */
   on: boolean;
   /** "" when none. */
   note: string;
@@ -65,6 +69,7 @@ export interface McpServerStatusSeen {
   error?: string;
   /** Where Claude Code said it came from (user, project, local, plugin, claudeai…). */
   source?: string;
+  tools?: string[];
   at: Timestamp;
 }
 
@@ -77,6 +82,9 @@ export interface McpEntry {
   type?: McpServerSpec["type"];
   /** Studio's server id (source studio). */
   serverId?: Id;
+  /** The owning project for a Studio-managed project connection. */
+  workspaceId?: Id;
+  provider?: StudioMcpServer["provider"];
   /** On where this was asked for (session, project or global). */
   on: boolean;
   /** What it would be without this level's own choice. */
@@ -104,6 +112,19 @@ export interface McpProjectState {
   workspaceId: Id;
   loadLocal: boolean;
   entries: McpEntry[];
+  /** The connections this project owns, with credentials masked. */
+  servers?: StudioMcpServer[];
+}
+
+export interface McpProjectCheck {
+  status: McpServerStatusSeen;
+  tools: string[];
+}
+
+export interface McpFigmaSelection {
+  figmaUrl: string;
+  text: string;
+  truncated: boolean;
 }
 
 /** When a change of a session's MCP reaches it. */
@@ -161,6 +182,8 @@ export interface NewStudioMcpServer {
   spec: McpServerSpec;
   on?: boolean;
   note?: string;
+  workspaceId?: Id;
+  provider?: StudioMcpServer["provider"];
 }
 
 export interface StudioMcpServerPatch {
@@ -187,6 +210,8 @@ export interface McpRoutes {
   "DELETE /api/mcp/servers/:id": { req: void; res: { ok: true } };
   "GET /api/mcp/projects/:id": { req: void; res: McpProjectState };
   "PUT /api/mcp/projects/:id": { req: { choices: McpChoices }; res: McpProjectState };
+  "POST /api/mcp/projects/:id/check": { req: { serverId: Id }; res: McpProjectCheck };
+  "POST /api/mcp/projects/:id/figma-selection": { req: { figmaUrl: string }; res: McpFigmaSelection };
   "GET /api/sessions/:id/mcp": { req: void; res: McpSessionState };
   /**
    * 新会话 / 新任务 (2026-11-17): what a new session would have — `?profile=` (its model), `&task=` (a task's: its project,

@@ -402,6 +402,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
         service.remote.stop();
         service.teamLink.stop();
         await finalHttp.close();
+        await service.projects.stopGameBuilds();
         await finalClaude.closeAll();
         await finalDsh.closeAll();
         const s = finalManager ?? options.servers;

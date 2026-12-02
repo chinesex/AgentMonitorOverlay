@@ -3,12 +3,14 @@ import type { Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { ProjectMcp } from "../mcp/ProjectMcp.js";
 import { Modal } from "../lib/Modal.js";
+import { GameProjectDialog } from "./GameProjectDialog.js";
 
 /**
  * 编辑项目 (2026-10-14): the name a project has in Studio (two folders with the same name can be told apart; the folder
  * itself is not renamed) and a note on it, which agents read through project_context.
  */
 export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink; workspace: Workspace; onClose(): void }) {
+  const [game, setGame] = useState(false);
   const [name, setName] = useState(workspace.name);
   const [description, setDescription] = useState(workspace.description ?? "");
   const [busy, setBusy] = useState(false);
@@ -29,6 +31,8 @@ export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink
       setBusy(false);
     }
   }
+
+  if (game) return <GameProjectDialog link={link} workspace={workspace} onClose={() => setGame(false)} />;
 
   return (
     <Modal
@@ -69,6 +73,7 @@ export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink
           data-testid="edit-project-description"
         />
       </label>
+      <button type="button" className="btn-ghost small" disabled={busy} onClick={() => setGame(true)}>打开游戏工作台</button>
       <ProjectMcp link={link} workspace={workspace} />
       <div className="edit-project-folder">
         <span className="settings-hint">文件夹</span>

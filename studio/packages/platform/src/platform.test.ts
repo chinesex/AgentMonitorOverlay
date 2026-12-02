@@ -66,7 +66,7 @@ describe("Platform", () => {
     await platform.install("studio");
     expect(platform.view().tools[0]).toMatchObject({ installed: "0.9.0", task: null, result: { tone: "ok", text: "已装好 0.9.0" } });
     expect(platform.view().tools[1]!.hint).toContain("Studio 里已经带了");
-    expect(platform.installedTools()).toEqual([{ id: "studio", name: "AMO Studio" }]);
+    expect(platform.installedTools()).toEqual([{ id: "studio", name: "XPlatform" }]);
 
     // No data dir yet: not started, and the page is told to go to 目录.
     expect(await platform.open("studio")).toMatchObject({ ok: false, reason: "need-studio-dir" });
@@ -230,7 +230,7 @@ describe("Platform", () => {
     await platform.init();
     await platform.login(server.url, "小王", "secret");
     expect(platform.view().tools.map((t) => [t.id, t.name])).toEqual([
-      ["studio", "AMO Studio"],
+      ["studio", "XPlatform"],
       ["relay", "AMO 中转"],
       ["reviewer", "AMO Reviewer（独立版）"],
     ]);
@@ -538,7 +538,7 @@ describe("launch and the machine", () => {
 
     // The Host refuses (a session started meanwhile): said, nothing opened.
     await platform.restartStudio();
-    expect(card().result).toEqual({ tone: "warn", text: "1 个会话进行中，没有重启。等它们停下后再重启 Studio。" });
+    expect(card().result).toEqual({ tone: "warn", text: "1 项工作正在进行或排队，没有重启。等它们停下后再重启 Studio。" });
     expect(launched).toEqual([]);
     // An older Host without the route.
     stop = { ok: false, reason: "unsupported", message: "这个后台是更早的 Studio 启动的，不能从这里关掉。" };

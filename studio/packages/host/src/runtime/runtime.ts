@@ -48,6 +48,8 @@ export interface SessionRuntimeApi {
   checkResume?(profileId: Id, ref: string): Promise<void>;
   /** Models (with efforts) and permission settings the profile's CLI offers. */
   choices(profileId: Id): Promise<ProfileChoices>;
+  /** Asks the runtime again, bypassing Studio's cache. Null when the runtime has no such catalog. */
+  refreshModels?(profileId: Id): Promise<number | null>;
   /** Switches the session's model, effort or permissions (Claude: at once; Codex: from the next turn). */
   setOptions(sessionId: Id, options: SessionOptions): Promise<Session>;
   /**
@@ -228,6 +230,9 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
   }
   choices(profileId: Id) {
     return this.requireProfileRuntime(profileId).choices(profileId);
+  }
+  async refreshModels(profileId: Id): Promise<number | null> {
+    return this.forProfile(profileId)?.refreshModels?.(profileId) ?? null;
   }
   setOptions(sessionId: Id, options: SessionOptions) {
     return this.forSession(sessionId).setOptions(sessionId, options);

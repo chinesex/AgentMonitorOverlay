@@ -90,7 +90,7 @@ let stepUiScaleRef: (dir: 1 | -1 | 0) => void = () => undefined;
 const prefs = new ShellPrefs(dataDir);
 // 崩溃转储 (2026-11-10): Crashpad minidumps in <data>\electron\Crashpad, on by default on the platform's test channel;
 // 设置 → 维护 turns it on or off (from the next start). Tests leave it off unless AMO_CRASH_DUMPS says otherwise.
-const crashDumps = dataChoice.firstRun ? null : startCrashDumps({ app, crashReporter }, "AMO Studio", crashDumpsChoice(prefs.crashDumps()), testMode);
+const crashDumps = dataChoice.firstRun ? null : startCrashDumps({ app, crashReporter }, "XPlatform", crashDumpsChoice(prefs.crashDumps()), testMode);
 const reviews = setupReviewWindows({ url: () => (host ? (process.env.AMO_STUDIO_DEV_URL ?? `${host.url}/`) : null), preload: join(here, "preload.cjs"), icon: APP_ICON, testMode });
 // The angry robot that flies about the screen when something waited too long (2026-10-15 evening).
 const bot = setupBotFlight({
@@ -186,7 +186,7 @@ async function ask(options: { message: string; detail: string; yes: string }): P
     (g.__amoQuitAsked ??= []).push(options);
     return g.__amoQuitAnswers?.shift() ?? false;
   }
-  const r = await dialog.showMessageBox({ type: "warning", title: "完全退出 AMO Studio", message: options.message, detail: options.detail, buttons: [options.yes, "取消"], defaultId: 1, cancelId: 1, noLink: true });
+  const r = await dialog.showMessageBox({ type: "warning", title: "完全退出 XPlatform", message: options.message, detail: options.detail, buttons: [options.yes, "取消"], defaultId: 1, cancelId: 1, noLink: true });
   return r.response === 0;
 }
 
@@ -212,9 +212,9 @@ async function quitCompletely(): Promise<void> {
     if (note) {
       const running = (await readHostJson<{ running?: number }>(conn, "/api/health"))?.running ?? 0;
       const yes = await ask({
-        message: running > 0 ? `${note}另外有 ${running} 个会话正在进行，完全退出会中断${running === 1 ? "它" : "它们"}。` : note,
+        message: running > 0 ? `${note}另外有 ${running} 项工作正在进行或排队，完全退出会中断${running === 1 ? "它" : "它们"}。` : note,
         detail: "完全退出会连 Studio 的后台（Host）一起关掉：那边的远程任务发不了消息、等不到回复，这台电脑再打开 Studio 后自动接上。\n只想关掉窗口的话，点窗口右上角的 ×：任务和会话会在后台继续，那边照常能用。",
-        yes: running > 0 ? "中断会话并退出" : "仍然退出",
+        yes: running > 0 ? "中断工作并退出" : "仍然退出",
       });
       if (!yes) return;
       interrupt = running > 0;
@@ -223,9 +223,9 @@ async function quitCompletely(): Promise<void> {
     if (!answer.ok && answer.reason === "running") {
       const n = answer.running;
       const yes = await ask({
-        message: `有 ${n} 个会话正在进行，完全退出会中断${n === 1 ? "它" : "它们"}。`,
-        detail: "完全退出会连 Studio 的后台（Host）一起关掉，这些会话正在做的事会被打断。\n只想关掉窗口的话，点窗口右上角的 ×：会话会在后台继续，点托盘图标就能回来。",
-        yes: "中断会话并退出",
+        message: `有 ${n} 项工作正在进行或排队，完全退出会中断${n === 1 ? "它" : "它们"}。`,
+        detail: "完全退出会连 Studio 的后台（Host）一起关掉，正在进行的会话和游戏构建会被打断。\n只想关掉窗口的话，点窗口右上角的 ×：会话会在后台继续，点托盘图标就能回来。",
+        yes: "中断工作并退出",
       });
       if (!yes) return;
       answer = await requestShutdown(conn, true);
@@ -242,7 +242,7 @@ async function quitCompletely(): Promise<void> {
       stopKeepAlive?.();
       mainWindow?.hide();
       focusWindow?.hide();
-      tray?.setToolTip("AMO Studio · 正在退出…");
+      tray?.setToolTip("XPlatform · 正在退出…");
       trace?.note("host", `完全退出: the Host is stopping${answer.running ? ` (${answer.running} sessions interrupted)` : ""}`);
       if (conn.pid && !(await waitForExit(conn.pid, 30_000))) trace?.note("host", "完全退出: the Host still runs after 30 s; quitting anyway");
     }
@@ -301,9 +301,9 @@ async function leaveDevUi(): Promise<void> {
 }
 
 /** The menu on a right-click (2026-10-29, the user: like 便签's, not Windows' own; @amo-studio/traymenu). */
-const trayWindow = new TrayMenu({ label: "AMO Studio 菜单" });
+const trayWindow = new TrayMenu({ label: "XPlatform 菜单" });
 async function openTrayMenu(): Promise<void> {
-  const entries: MenuEntry[] = [{ kind: "title", label: "AMO Studio" }];
+  const entries: MenuEntry[] = [{ kind: "title", label: "XPlatform" }];
   for (const i of trayItems(await devUiOn())) entries.push("label" in i ? { kind: "item", label: i.label, strong: i.click === showMain, run: i.click } : { kind: "rule" });
   trayWindow.open(entries);
 }
@@ -325,7 +325,7 @@ function trayImage(): Electron.NativeImage {
 
 function createTray(): void {
   tray = new Tray(trayImage());
-  tray.setToolTip("AMO Studio");
+  tray.setToolTip("XPlatform");
   tray.on("click", showMain);
   tray.on("right-click", () => void openTrayMenu());
 }
@@ -713,13 +713,13 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       }
     })
     .catch((err: unknown) => {
-      console.error("AMO Studio failed to start:", err);
+      console.error("XPlatform failed to start:", err);
       // Said to the person, not only logged (2026-10-28): the shell runs detached, and without a window it just
       // vanished. A Host that said why in words (data of a newer Studio) is shown as it is. Tests only log.
       if (!testMode) {
         const detail = err instanceof Error ? err.message : String(err);
         const text = err instanceof HostStartError ? (err.forPerson ?? `Studio 的后台（Host）没能启动：${detail}\n\n记录在 ${join(dataDir, "host.log")}。`) : `启动时出错：${detail}`;
-        dialog.showErrorBox("AMO Studio 没能启动", text);
+        dialog.showErrorBox("XPlatform 没能启动", text);
       }
       app.exit(1);
     });
@@ -792,10 +792,10 @@ function createMainWindow(conn: HostConnection): BrowserWindow {
     ...bounds,
     // The smallest size: kept by the resize handler below, not by the window (2026-10-15 flicker; see there).
     ...(windowMinSize ? { minWidth: MAIN_MIN.width, minHeight: MAIN_MIN.height } : {}),
-    title: "AMO Studio",
+    title: "XPlatform",
     icon: APP_ICON,
     // Before the page paints: the light (editorial) theme is the default.
-    backgroundColor: "#efede8",
+    backgroundColor: "#f6f6f6",
     // No system title bar: the page's top bar is the title bar and draws the window buttons in its own style
     // (AMO_STUDIO_NATIVE_FRAME=1 keeps the system's, to compare the resize flicker).
     ...(nativeFrame ? {} : { titleBarStyle: "hidden" as const }),

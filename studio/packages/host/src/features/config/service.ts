@@ -5,6 +5,7 @@ import { localClaudeHome, localClaudeSignedIn } from "../../runtime/claude/claud
 import { autoCompactUnset, readAutoCompact, readAutoCompactProfiles, writeAutoCompact, writeAutoCompactProfiles } from "../../runtime/compact.js";
 import { readShellHelp, SHELL_HELP_KEY } from "../../runtime/agent-env.js";
 import { applyModelPrefs, readModelPrefs, writeModelPrefs } from "../../core/model-prefs.js";
+import { providerModelChoices } from "../../runtime/choices.js";
 import { newId } from "../../store/store.js";
 import type { CredentialStore } from "../../runtime/credentials.js";
 import { HostError, sessionOptions, boundedText, PRESETS_KEY, MAX_PRESETS, WRITABLE_CREDENTIALS, DISABLED_FEATURES_KEY, EXPERIMENTAL_FEATURES_KEY, TEAM_AUTO_SEND_KEY, QUOTA_DISPLAY_KEY, QUICK_MODELS_KEY, PROJECT_GROUPS_KEY, TOPIC_GROUPS_KEY, SUBSESSION_NOTES_KEY } from "../../core/shared.js";
@@ -405,9 +406,12 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
   async choices(profileId: Id): Promise<ProfileChoices> {
     // A model of a remote task's device (远程 step 2): its list is that device's; here it has none to offer.
     if (parseRemoteProfileId(profileId)) return { profileId, models: [], permissions: [], defaultPermission: "", source: "builtin" };
-    if (!this.profiles.some((p) => p.id === profileId)) throw new HostError("not_found", `profile ${profileId} not found`);
+    const profile = this.profiles.find((p) => p.id === profileId);
+    if (!profile) throw new HostError("not_found", `profile ${profileId} not found`);
     const choices = await this.wrap(() => this.runtime.choices(profileId));
-    return applyModelPrefs(choices, readModelPrefs(this.store)[profileId]);
+    const advertised = this.options.channels?.advertisedModels(profileId);
+    const catalog = advertised?.length ? providerModelChoices(choices, profile, advertised) : choices;
+    return applyModelPrefs(catalog, readModelPrefs(this.store)[profileId]);
   }
 
   /** Quota use of the subscription profiles (GPT login, Claude token), in profile order. */

@@ -164,6 +164,8 @@ interface Live {
   images: boolean;
   /** What the channel said takes pictures when the process started (imageKey). */
   imageKey: string;
+  /** Channel model catalog when the process started. DSH only reads the patch when launching. */
+  catalogModels: readonly string[];
   /** The session's model when the process started (its ACP agent's default); undefined = DSH's own default. */
   model: string | undefined;
   transcript: DshTranscript;
@@ -281,6 +283,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const options = { ...(profile.model && !input.options?.model ? { model: profile.model } : {}), ...(input.options ?? {}) };
     const token = this.options.identities?.issue();
     const permission = dshPermissionMode(options.permission);
+    const catalogModels = this.ownModels(profile) ?? [];
     const conn = this.spawn(input.workspace.path, profile, permission, `new-${Date.now()}`, options.model);
     const extra = this.extraMcp({ workspaceId: input.workspace.id, ...(options.mcp ? { mcp: options.mcp } : {}) });
     let session: Session;
@@ -309,7 +312,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       throw this.explain(err);
     }
     if (token) this.options.identities!.bind(token, session.id);
-    const live = this.adopt(session, conn, {}, permission, image, options.model);
+    const live = this.adopt(session, conn, {}, permission, image, options.model, catalogModels);
     live.mcpKey = extra.key;
     this.tellSkippedMcp(session.id, skipped);
     await this.applyOptions(session.id, live);
@@ -424,6 +427,12 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return { ...base, models: config ? this.modelsOf(profile, config) : [], source: config ? "cli" : "builtin" };
   }
 
+  async refreshModels(profileId: Id): Promise<number | null> {
+    const profile = this.profile(profileId);
+    if (profile.custom) return null;
+    return (await this.probe(profile, 20_000)).models;
+  }
+
   /**
    * Model and effort go to DSH before the next turn. A new permission restarts the session's process (at once when it
    * is idle, else once the running turn ends), which is all an older DSH needed. DSH 0.2 writes the permission a session
@@ -449,7 +458,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     if (to === "danger-full-access") for (const w of [...live.waiting.values()]) this.settleWaiting(sessionId, live, w, "allow");
     // Not while DSH goes on by itself either: a restart would cut it off (it restarts when that turn ends).
     if (!live.inflight && !live.auto) {
-      if (live.permission !== to) await this.release(sessionId);
+      if (live.permission !== to || this.needsCatalogReload(updated, live)) await this.release(sessionId);
       else await this.applyOptions(sessionId, live).catch((err: unknown) => this.emit("log", `dsh set options failed for ${sessionId}: ${String(err)}`));
     }
     return updated;
@@ -550,17 +559,18 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   /** Starts DSH for `profile` (null: the built-in one) and opens a session, no model call; keeps the models it offers. */
-  private async probe(profile: ModelProfile | null): Promise<{ protocolVersion: number; models: number }> {
+  private async probe(profile: ModelProfile | null, timeoutMs?: number): Promise<{ protocolVersion: number; models: number }> {
     const probe = join(this.options.dir, "probe");
     mkdirSync(probe, { recursive: true });
     let conn: AcpConnection | null = null;
     try {
       conn = this.spawn(probe, profile, "workspace-write", "check");
-      const init = await this.initialize(conn);
-      const created = await conn.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: probe, mcpServers: [] }, 60_000);
-      this.remember(created.configOptions, profile);
-      await conn.request("session/close", { sessionId: created.sessionId }, 30_000).catch(() => undefined);
-      return { protocolVersion: init.protocolVersion, models: created.configOptions ? this.modelsOf(profile, created.configOptions).length : 0 };
+      const init = await this.initialize(conn, timeoutMs);
+      const created = await conn.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: probe, mcpServers: [] }, timeoutMs ?? 60_000);
+      const models = created.configOptions ? this.modelsOf(profile, created.configOptions).length : 0;
+      if (models) this.remember(created.configOptions, profile);
+      await conn.request("session/close", { sessionId: created.sessionId }, timeoutMs ? 3_000 : 30_000).catch(() => undefined);
+      return { protocolVersion: init.protocolVersion, models };
     } finally {
       await conn?.close(5_000);
     }
@@ -624,8 +634,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
    * ACP's handshake; `image`: whether the agent takes inline images (for the model it starts on); `mcp`: the MCP
    * connections it takes besides stdio (2026-11-09: DSH says http only, and refuses a whole session/new with an SSE one).
    */
-  private async initialize(conn: AcpConnection): Promise<{ protocolVersion: number; image: boolean; mcp: McpTransports }> {
-    const init = await conn.request<{ protocolVersion: number; agentCapabilities?: { promptCapabilities?: { image?: boolean }; mcpCapabilities?: { http?: boolean; sse?: boolean } } }>("initialize", { protocolVersion: ACP_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, 120_000);
+  private async initialize(conn: AcpConnection, timeoutMs = 120_000): Promise<{ protocolVersion: number; image: boolean; mcp: McpTransports }> {
+    const init = await conn.request<{ protocolVersion: number; agentCapabilities?: { promptCapabilities?: { image?: boolean }; mcpCapabilities?: { http?: boolean; sse?: boolean } } }>("initialize", { protocolVersion: ACP_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, timeoutMs);
     if (init.protocolVersion !== ACP_VERSION) throw new Error(`DSH 说的是 ACP ${init.protocolVersion}，Studio 只会 ACP ${ACP_VERSION}`);
     const mcp = init.agentCapabilities?.mcpCapabilities;
     return { protocolVersion: init.protocolVersion, image: init.agentCapabilities?.promptCapabilities?.image === true, mcp: { http: mcp?.http === true, sse: mcp?.sse === true } };
@@ -642,7 +652,9 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const workspace = this.store.getWorkspace(session.workspaceId);
       if (!workspace) throw new Error(`workspace ${session.workspaceId} not found`);
       const permission = dshPermissionMode(session.options.permission);
-      const conn = this.spawn(workspace.path, this.profile(session.profileId), permission, session.id, session.options.model);
+      const profile = this.profile(session.profileId);
+      const catalogModels = this.ownModels(profile) ?? [];
+      const conn = this.spawn(workspace.path, profile, permission, session.id, session.options.model);
       let image = false;
       const extra = this.extraMcp(session.id);
       let skipped: McpSkipped[] = [];
@@ -658,7 +670,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
         conn.kill();
         throw this.explain(err);
       }
-      const live = this.adopt(session, conn, {}, permission, image, session.options.model);
+      const live = this.adopt(session, conn, {}, permission, image, session.options.model, catalogModels);
       live.mcpKey = extra.key;
       this.tellSkippedMcp(session.id, skipped);
       await this.applyOptions(session.id, live);
@@ -668,8 +680,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return p;
   }
 
-  private adopt(session: Session, conn: AcpConnection, applied: Live["applied"], permission: DshPermissionMode, images: boolean, model: string | undefined): Live {
-    const live: Live = { conn, acpId: session.runtimeRef!, permission, applied, inflight: false, queue: [], images, imageKey: this.imageKey(this.options.profiles.find((p) => p.id === session.profileId) ?? null), model, transcript: new DshTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path, this.subagents), waiting: new Map(), idleTimer: null, measuredAt: 0, auto: null, mcpKey: "" };
+  private adopt(session: Session, conn: AcpConnection, applied: Live["applied"], permission: DshPermissionMode, images: boolean, model: string | undefined, catalogModels: readonly string[]): Live {
+    const live: Live = { conn, acpId: session.runtimeRef!, permission, applied, inflight: false, queue: [], images, imageKey: this.imageKey(this.options.profiles.find((p) => p.id === session.profileId) ?? null), catalogModels, model, transcript: new DshTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path, this.subagents), waiting: new Map(), idleTimer: null, measuredAt: 0, auto: null, mcpKey: "" };
     this.live.set(session.id, live);
     conn.on("notification", (method, params) => {
       if (method !== "session/update") return;
@@ -936,8 +948,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     }
     // A permission changed during the turn: its process ends now; the next message (or the queue) resumes it anew.
     const session = this.store.getSession(sessionId);
-    // So did its MCP servers (MCP 设置): DSH takes them only at session/new or resume.
-    if (session && (live.permission !== dshPermissionMode(session.options.permission) || this.mcpChanged(sessionId, live)) && this.live.get(sessionId) === live) {
+    // DSH also reads MCP settings and the channel catalog when a process starts.
+    if (session && (live.permission !== dshPermissionMode(session.options.permission) || this.mcpChanged(sessionId, live) || this.needsCatalogReload(session, live)) && this.live.get(sessionId) === live) {
       const queued = live.queue.splice(0);
       await this.release(sessionId);
       if (!queued.length) return this.setStatus(sessionId, "idle");
@@ -1190,6 +1202,14 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   private ownModels(profile: ModelProfile): string[] | null {
     const models = profile.provider ? this.options.providers?.[profile.provider]?.models : undefined;
     return models?.length ? models : null;
+  }
+
+  private needsCatalogReload(session: Session, live: Live): boolean {
+    const id = session.options.model;
+    if (!id?.startsWith("deepseek-official/") || id === live.applied.model) return false;
+    const profile = this.options.profiles.find((p) => p.id === session.profileId);
+    const name = id.slice("deepseek-official/".length);
+    return !!(profile && this.ownModels(profile)?.includes(name) && !live.catalogModels.includes(name));
   }
 
   /** Which of a channel's own names take pictures: its 能看图 (2026-11-11), else DSH_IMAGE_MODELS among them. */

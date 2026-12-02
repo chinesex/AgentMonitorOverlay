@@ -30,7 +30,7 @@ export function McpStatus({ status }: { status?: McpServerStatusSeen | undefined
   const s = STATUS[status.status] ?? { mark: "○", text: status.status };
   const hint =
     status.status === "needs-auth"
-      ? "要先登录授权一次：在终端里运行 claude，输入 /mcp，选中它按提示在浏览器里授权；之后新开的会话就能用"
+      ? (status.error ?? "在支持该服务的客户端登录授权，或检查连接使用的令牌")
       : status.status === "failed"
         ? (status.error ?? "检查命令或地址")
         : `最近一次：${new Date(status.at).toLocaleString()}`;
@@ -42,6 +42,7 @@ export function McpStatus({ status }: { status?: McpServerStatusSeen | undefined
 }
 
 export function sourceLabel(e: McpEntry): string {
+  if (e.workspaceId) return e.provider ? "项目 · 只读" : "项目 · Studio";
   return MCP_SOURCE_LABELS[e.source];
 }
 
@@ -70,7 +71,7 @@ export function ChoiceChips({ entry, aboveLabel, disabled, onChange }: { entry: 
 /** One server's line: name, where it is from, what it runs, its note and status; `children` is the control. */
 export function EntryLine({ entry, children }: { entry: McpEntry; children?: React.ReactNode }) {
   return (
-    <div className="mcp-entry" data-testid={`mcp-entry-${entry.name}`} data-on={entry.on || undefined}>
+    <div className="mcp-entry" data-testid={`mcp-entry-${entry.name}`} data-on={entry.on || undefined} data-project-owned={!!entry.workspaceId || undefined}>
       <div className="mcp-entry-main">
         <span className="mcp-name">{entry.name}</span>
         <span className="mcp-source">{sourceLabel(entry)}</span>
@@ -81,6 +82,9 @@ export function EntryLine({ entry, children }: { entry: McpEntry; children?: Rea
           </code>
         )}
         {entry.note && <span className="settings-hint mcp-note">{entry.note}</span>}
+        {entry.provider === "appsflyer" && <span className="settings-hint mcp-note">查询工具 appsflyer_schema、appsflyer_query</span>}
+        {entry.provider === "figma-desktop" && <span className="settings-hint mcp-note">查询工具 figma_read</span>}
+        {!!entry.status?.tools?.length && <span className="settings-hint mcp-note">服务工具 {entry.status.tools.join("、")}</span>}
       </div>
       {children}
     </div>

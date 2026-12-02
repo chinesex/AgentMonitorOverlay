@@ -69,7 +69,11 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
   // A remote task's copies (runtime "remote") run on the other computer: stopping this Host cuts none of them, so they
   // do not hold back 完全退出 or the platform's 重启 Studio (2026-10-29).
-  const runningCount = () => service.store.listSessions().filter((s) => !isRemoteCopy(s) && sessionMoving(s)).length;
+  const runningWork = () => {
+    const sessions = service.store.listSessions().filter((s) => !isRemoteCopy(s) && sessionMoving(s)).length;
+    const builds = service.projects.gameBuildCount();
+    return { sessions, builds, running: sessions + builds };
+  };
   let shuttingDown = false;
   const routes: Route[] = [
     route("GET /api/state", () => service.snapshot()),
@@ -77,15 +81,18 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     // without the token, with how many sessions are at work (counted as the board's 进行中, sessionMoving), so the AMO
     // platform can ask before it updates Studio. A number only: no titles or other content. 2026-10-29: and the version
     // of the Studio that started it, so the platform can tell a Host older than the Studio it has installed.
-    route("GET /api/health", () => ({ ok: true, pid: process.pid, running: runningCount(), version: options.version ?? "dev" }), { open: true }),
+    route("GET /api/health", () => ({ ok: true, pid: process.pid, running: runningWork().running, version: options.version ?? "dev" }), { open: true }),
     // 完全退出 / 重启 Studio (2026-10-29): stops the Host, with the token (POST is never open). Sessions at work are not cut
     // unless the caller says so ({ interrupt: true }, after asking the person): otherwise 409 with how many there are.
     // The platform never sends it (AGENTS.md, constraint 6).
     ...(options.onShutdown
       ? [
           route("POST /api/shutdown", (ctx) => {
-            const running = runningCount();
-            if (running > 0 && obj(ctx.body).interrupt !== true) return new JsonReply(409, { ok: false, running, error: { code: "conflict", message: `${running} 个会话正在进行，没有关闭后台` } });
+            const { sessions, builds, running } = runningWork();
+            if (running > 0 && obj(ctx.body).interrupt !== true) {
+              const work = [sessions && `${sessions} 个会话`, builds && `${builds} 项构建（含排队）`].filter(Boolean).join("、");
+              return new JsonReply(409, { ok: false, running, error: { code: "conflict", message: `${work}正在进行，没有关闭后台` } });
+            }
             if (!shuttingDown) {
               shuttingDown = true;
               // After the answer has gone out: stopping closes every connection.

@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ChannelBalance, ChannelInput, ClaudeCodeStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
+import type { ChannelBalance, ChannelInput, ChannelModelRefresh, ClaudeCodeStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
 import { askBalance } from "../../runtime/balance.js";
 import { claudeCodeStatus } from "../../runtime/claude/executable.js";
 import { ChannelError, balanceConfig, type ChannelRegistry } from "../../runtime/channels.js";
-import { listSiteModels } from "../../runtime/site-models.js";
+import { listModelsAt, listSiteModels, SiteModelError } from "../../runtime/site-models.js";
 import { claudeEndpoint, codexEndpoint } from "../../runtime/endpoints.js";
 import { localClaudeHome } from "../../runtime/claude/claude-login.js";
 import { HostError } from "../../core/shared.js";
@@ -16,6 +16,7 @@ import { Feature } from "../../core/feature.js";
  */
 export class ChannelsFeature extends Feature {
   private readonly balances = new Map<string, { at: number; value: ChannelBalance; template?: string }>();
+  private refreshingModels: Promise<ChannelModelRefresh[]> | undefined;
 
   private get registry(): ChannelRegistry {
     const r = this.options.channels;
@@ -150,6 +151,52 @@ export class ChannelsFeature extends Feature {
       return { models: await listSiteModels(baseUrl, key) };
     } catch (err) {
       throw new HostError("bad_request", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  refreshModels(): Promise<ChannelModelRefresh[]> {
+    this.refreshingModels ??= Promise.all(this.profiles.map((p) => this.refreshModelCatalog(p)))
+      .then((results) => {
+        if (results.some((result) => result.status === "updated")) this.changed();
+        return results;
+      })
+      .finally(() => { this.refreshingModels = undefined; });
+    return this.refreshingModels;
+  }
+
+  private async refreshModelCatalog(profile: ModelProfile): Promise<ChannelModelRefresh> {
+    const { id: profileId, label, runtime } = profile;
+    const base = { profileId, label };
+    try {
+      const source = this.options.channels?.modelSource(profile);
+      if (source) {
+        if (!source.key) return { ...base, status: "failed", message: "这个渠道还没有 API Key" };
+        const listed = source.exact ? await listModelsAt([source.url], source.key, source.auth) : await listSiteModels(source.url, source.key, 10_000, source.auth);
+        if (!listed.length) return { ...base, status: "failed", message: "型号接口返回了空列表" };
+        let ids = listed.slice(0, 199);
+        let dshDefault: string | undefined;
+        if (runtime === "dsh") {
+          // A relay may list unrelated families. DSH runs DeepSeek, and keeps the names manually configured for it.
+          ids = [...new Set(listed.map((id) => id.replace(/^deepseek-official\//, "")))].filter((id) => id.length <= 100 && /(^|[/:_-])deepseek[/:_.-]/i.test(id)).slice(0, 30);
+          if (!ids.length) return { ...base, status: "unsupported", message: "这个网址的列表里没有可识别的 DeepSeek 型号" };
+          const selected = profile.model ?? (!profile.unavailable ? (await this.runtime.choices(profileId)).models.find((m) => m.isDefault)?.id : undefined);
+          if (!selected?.startsWith("deepseek-official/")) return { ...base, status: "unsupported", message: "请先在渠道里设一个 DeepSeek 默认型号" };
+          dshDefault = selected.slice("deepseek-official/".length);
+        }
+        this.run(() => this.registry.saveAdvertisedModels(profileId, source, { ids, ...(dshDefault ? { dshDefault } : {}) }));
+        return { ...base, status: "updated", count: ids.length, source: "provider" };
+      }
+
+      if (runtime === "remote") return { ...base, status: "unsupported", message: "请在运行这个渠道的设备上获取" };
+      if (profile.unavailable) return { ...base, status: "failed", message: profile.unavailable };
+      const count = await this.runtime.refreshModels?.(profileId);
+      if (count == null) return { ...base, status: "unsupported", message: "这个渠道未提供可读取的型号目录" };
+      if (!count) return { ...base, status: "failed", message: "运行环境没有返回型号" };
+      return { ...base, status: "updated", count, source: runtime };
+    } catch (err) {
+      if (err instanceof SiteModelError) return { ...base, status: err.unsupported ? "unsupported" : "failed", message: err.message };
+      if (err instanceof HostError && err.code === "conflict") return { ...base, status: "failed", message: err.message };
+      return { ...base, status: "failed", message: "读取型号失败，请检查该渠道的连接和登录状态" };
     }
   }
 }

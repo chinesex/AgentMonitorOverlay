@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { isCommon, type Id, type ProjectGroup, type Workspace } from "@amo-studio/protocol";
 import { HostError } from "../../core/shared.js";
-import { answer, write, writeAsync, type AmoTool, type ToolContext } from "../../mcp/tool-kit.js";
+import { answer, fail, json, write, writeAsync, type AmoTool, type ToolContext } from "../../mcp/tool-kit.js";
 import type { HostService } from "../../service.js";
+import { parseGameTableRequest } from "./game-project.js";
+import { inspectGameTable } from "./game-tables.js";
 
 // 2026-11-18 (the user: 现在需要给amo 增加ai可以 添加工程和删除工程的/处理工程分组的接口了): agents register projects,
 // take them out of Studio and arrange 项目分组 — the person's own setup, so each call waits for their approval
@@ -47,6 +49,45 @@ export function projectsTools({ service, caller, model }: ToolContext): AmoTool[
       autoApprove: true,
       run: (args) => answer(() => model.projectContext(args.workspace === undefined ? undefined : String(args.workspace))),
     },
+    ...(caller ? [{
+      name: "game_project_context",
+      title: "游戏项目配置",
+      description: "Read the current session's project markets, AppsFlyer app ID, Figma link, build target and market. Never reads another project's configuration or exports build environment variables.",
+      inputSchema: {},
+      readOnly: true,
+      autoApprove: true,
+      run: () => answer(() => {
+        const session = service.store.getSession(caller.sessionId);
+        if (!session || session.runtime === "remote") throw new HostError("bad_request", "此会话没有本地游戏项目");
+        const { build, artifactOutputDir: _archiveRoot, ...settings } = service.projects.gameSettings(session.workspaceId);
+        return { ...settings, build: build ? { target: build.target, market: build.market } : null };
+      }),
+    }, {
+      name: "game_table_preview",
+      title: "检查游戏配置表",
+      description: "Read-only validation of two project-relative CSV or JSON files in the session's own project. Use kind localization for sourceLocale, targetLocale, fallbackLocale and maxLength, or balance for primaryKey and rules (field, min, max, probability, reference). The person can review and export a candidate in XPlatform.",
+      inputSchema: {
+        kind: z.enum(["localization", "balance"]), source: z.string(), candidate: z.string(), sourceLocale: z.string().optional(),
+        targetLocale: z.string().optional(), fallbackLocale: z.string().optional(), maxLength: z.number().optional(),
+        primaryKey: z.string().optional(), rules: z.array(z.object({
+          field: z.string(), min: z.number().optional(), max: z.number().optional(), probability: z.boolean().optional(),
+          reference: z.object({ path: z.string(), key: z.string() }).optional(),
+        })).optional(),
+      },
+      readOnly: true,
+      autoApprove: true,
+      run: async (args: Record<string, unknown>) => {
+        try {
+          const session = service.store.getSession(caller.sessionId);
+          if (!session || session.runtime === "remote") return fail("此会话没有本地游戏项目");
+          const workspace = service.projects.gameWorkspace(session.workspaceId);
+          const report = await inspectGameTable(workspace.path, parseGameTableRequest(args));
+          return json({ ...report, changeCount: report.changes.length, issueCount: report.issues.length, changes: report.changes.slice(0, 25), issues: report.issues.slice(0, 25) });
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+      },
+    }] satisfies AmoTool[] : []),
     {
       name: "project_add",
       title: "添加项目",

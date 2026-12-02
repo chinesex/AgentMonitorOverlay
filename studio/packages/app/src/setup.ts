@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { acceptDataDir, writePortableConfig } from "./paths.js";
 
 // First run of the portable build (no amo-studio.json yet): choose where data lives and check the environment before
@@ -49,14 +50,14 @@ export async function setupChecks(testMode: boolean): Promise<SetupChecks> {
   return { codex, claude, credentials, skipped: false };
 }
 
-const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>AMO Studio · 首次设置</title>
+const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>XPlatform · 首次设置</title>
 <style>
-:root{--bg:#111316;--bg-header:#15181b;--panel:#181b1f;--raised:#1f2328;--chip:#1d2125;--border:#2b3036;--border-strong:#3a414a;--text:#e6e8eb;--dim:#a0a8b2;--primary:#7fb2ff;--on-primary:#0b1626;--ok:#8fddb0;--bad:#f2b544;--error:#e5484d;--error-text:#ff8a8a;color-scheme:dark}
-@media (prefers-color-scheme: light){:root{--bg:#efede8;--bg-header:#f8f7f3;--panel:#fbfaf7;--raised:#f4f2ed;--chip:#e7e3db;--border:#d9d3c7;--border-strong:#2a2723;--text:#22201c;--dim:#5d5850;--primary:#23436f;--on-primary:#fbfaf7;--ok:#3b7a4f;--bad:#93570a;--error:#a3302b;--error-text:#a3302b;color-scheme:light}}
+:root{--bg:#101010;--bg-header:#141414;--panel:#191919;--raised:#222222;--chip:#242424;--border:#303030;--border-strong:#474747;--text:#f2f2f2;--dim:#b0b0b0;--primary:#eeeeee;--on-primary:#141414;--ok:#8fddb0;--bad:#f2b544;--error:#e5484d;--error-text:#ff8a8a;color-scheme:dark}
+@media (prefers-color-scheme: light){:root{--bg:#f6f6f6;--bg-header:#ffffff;--panel:#ffffff;--raised:#fafafa;--chip:#eeeeee;--border:#d7d7d7;--border-strong:#aaaaaa;--text:#171717;--dim:#4e4e4e;--primary:#202020;--on-primary:#ffffff;--ok:#3b7a4f;--bad:#93570a;--error:#a3302b;--error-text:#a3302b;color-scheme:light}}
 html,body{height:100%}
 body{margin:0;display:flex;flex-direction:column;font:14px/1.6 "Noto Sans SC","Microsoft YaHei UI","Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
 .tb{flex:none;height:40px;display:flex;align-items:center;gap:10px;padding-left:14px;border-bottom:1px solid var(--border);background:var(--bg-header);-webkit-app-region:drag;user-select:none}
-.tb svg.mark{width:22px;height:22px;flex:none}
+.tb .mark{width:22px;height:22px;flex:none}
 .tb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"Noto Serif SC","Songti SC","SimSun",serif;font-weight:600;font-size:16px}
 .wc{align-self:stretch;display:flex;border-left:1px solid var(--border)}
 .wc button{-webkit-app-region:no-drag;width:46px;height:100%;display:grid;place-items:center;padding:0;border:none;border-radius:0;background:transparent;color:var(--dim)}
@@ -72,11 +73,11 @@ button:hover{background:var(--raised)}
 button.primary{background:var(--primary);color:var(--on-primary);border-color:var(--primary);font-weight:600}
 ul{margin:0;padding-left:20px} .ok{color:var(--ok)} .bad{color:var(--bad)} #error{color:var(--error-text)}
 </style></head><body>
-<header class="tb"><svg class="mark" viewBox="24 24 464 464" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#fbfaf7" stroke-width="44" opacity="0.9"><path d="M80 168 V96 Q80 80 96 80 H168"/><path d="M344 80 H416 Q432 80 432 96 V168"/><path d="M432 344 V416 Q432 432 416 432 H344"/><path d="M168 432 H96 Q80 432 80 416 V344"/></g><g stroke="#22201c" stroke-width="28"><path d="M80 168 V96 Q80 80 96 80 H168"/><path d="M344 80 H416 Q432 80 432 96 V168"/><path d="M432 344 V416 Q432 432 416 432 H344"/><path d="M168 432 H96 Q80 432 80 416 V344"/></g></g><rect x="140" y="140" width="232" height="232" rx="62" fill="#2f5a92"/><g transform="translate(256 256) scale(0.78)"><circle cx="-52" cy="-22" r="32.3" fill="#fbfaf7"/><circle cx="52" cy="-22" r="32.3" fill="#fbfaf7"/><path d="M-62 46 Q0 92 62 46" fill="none" stroke="#fbfaf7" stroke-width="34" stroke-linecap="round"/></g></svg>
-<span class="tb-name">AMO Studio · 首次设置</span>
+<header class="tb"><img class="mark" src="data:image/png;base64,APP_ICON_BYTES" alt="">
+<span class="tb-name">XPlatform · 首次设置</span>
 <div class="wc" role="group" aria-label="窗口"><button id="wmin" aria-label="最小化" title="最小化"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 5.5 H9.5"/></svg></button><button id="wclose" class="close" aria-label="关闭" title="关闭（不保存，Studio 不会启动）"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5 L9.5 9.5 M9.5 0.5 L0.5 9.5"/></svg></button></div>
 </header><div class="scroll"><main>
-<h1>欢迎使用 AMO Studio</h1>
+<h1>欢迎使用 XPlatform</h1>
 <div class="dim">这是 Portable 版：程序和数据都可以放在同一个文件夹里，拷走即可带走。</div>
 <section><b>数据放在哪里</b><div class="dim">任务、会话记录、设置都存在这里。默认是程序旁边的 data 文件夹。</div>
 <div class="row"><input id="dir" aria-label="数据目录"><button id="pick">选择…</button></div></section>
@@ -117,10 +118,10 @@ export function runSetup(options: { portableDir: string; configPath: string; def
     const win = new BrowserWindow({
       width: 720,
       height: 620,
-      title: "AMO Studio · 首次设置",
+      title: "XPlatform · 首次设置",
       icon: options.icon,
       // The page follows the system's light or dark (no 主题 chosen yet), in AMO's colours.
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#111316" : "#efede8",
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#101010" : "#f6f6f6",
       // No system title bar (2026-10-29, AMO's style): the page draws its own, with 最小化 and 关闭 (a dialog-sized
       // window, not maximised).
       titleBarStyle: "hidden",
@@ -159,7 +160,7 @@ export function runSetup(options: { portableDir: string; configPath: string; def
     win.webContents.on("will-navigate", (event) => event.preventDefault());
     win.on("closed", () => finish(null));
     win.once("ready-to-show", () => (options.testMode ? win.showInactive() : win.show()));
-    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`);
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE.replace("APP_ICON_BYTES", readFileSync(options.icon).toString("base64")))}`);
   });
 }
 
