@@ -87,7 +87,7 @@
   P.platform = ({ page, cur = "tools", online = true }) => `
     <div class="s-win">
       <div class="s-titlebar"><span class="s-logo"></span><span class="s-title">AMO 平台</span>
-        <span class="s-ok s-wide" data-k="conn"${online ? "" : " data-off"}>● 服务器在线 · 172.16.8.85:47120</span>
+        <span class="s-ok s-wide" data-k="conn"${online ? "" : " data-off"}>● 服务器在线 · 192.0.2.10:47120</span>
         <span class="s-sp"></span><span class="s-wbtn">─ ✕</span></div>
       <div class="p-body">
         <div class="p-nav">

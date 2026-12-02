@@ -259,7 +259,7 @@ function LoginPage({ view }: { view: PlatformView }) {
         </p>
         <label className="pf-label">
           服务器地址
-          <input className="field" value={server} onChange={(e) => setServer(e.target.value)} placeholder="例如 172.16.8.85:47120" autoFocus={!server} spellCheck={false} />
+          <input className="field" value={server} onChange={(e) => setServer(e.target.value)} placeholder="例如 192.0.2.10:47120" autoFocus={!server} spellCheck={false} />
         </label>
         {view.servers.length > 0 && (
           <div className="pf-recent" role="group" aria-label="最近用过的服务器">

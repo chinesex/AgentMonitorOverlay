@@ -33,7 +33,7 @@
         <div class="p-login"><div class="p-login-card">
           <div class="p-h1">登录 AMO 平台</div>
           <div class="p-hint">用团队服务器（AMO 中转）的账号登录。</div>
-          <span class="s-label">服务器地址</span><span class="s-field" data-k="server" data-ph="例如 172.16.8.85:47120"></span>
+          <span class="s-label">服务器地址</span><span class="s-field" data-k="server" data-ph="例如 192.0.2.10:47120"></span>
           <span class="s-label">名字</span><span class="s-field" data-k="name"></span>
           <span class="s-label">密码</span><span class="s-field" data-k="pw"></span>
           <span class="s-btn pri" data-k="loginBtn">登录</span>
@@ -42,7 +42,7 @@
       </div>
       <div data-k="main" data-off>${P.platform({ page: tools })}</div>`,
     steps: [
-      { say: "打开 AMO 平台，先登录。[[服务器地址]] 填团队服务器的地址。", do: [["click", "server"], ["type", "server", "172.16.8.85:47120"]] },
+      { say: "打开 AMO 平台，先登录。[[服务器地址]] 填团队服务器的地址。", do: [["click", "server"], ["type", "server", "192.0.2.10:47120"]] },
       { say: "再填 [[名字]] 和 [[密码]]，点 [[登录]]。还没有账号就点下面的 [[没有账号？注册一个]]。", do: [["click", "name"], ["type", "name", "小王"], ["click", "pw"], ["type", "pw", "••••••"], ["click", "loginBtn"]] },
       { say: "登录后进到 [[工具]] 页：团队服务器上的工具，每个一张卡片，各自安装、各自更新。", do: [["hide", "login"], ["show", "main"], ["move", "studioCard", 0.3, 0.3]] },
       { say: "在 AMO Studio 那张卡片上点 [[安装]]。下面的进度条走到头就装好了。", do: [["click", "install"], ["show", "progress"], ["wait", 300], ["text", "progressText", "正在下载 · 41 MB / 118 MB"], ["on", "fill", "half"], ["wait", 1300]] },

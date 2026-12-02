@@ -36,7 +36,7 @@ AI 标出要看的几处，便签边看边记
 会用 AI 编程的，从源码跑起来最快
 ::card 从 Studio 开始
 1. 装好 Node 24 LTS 和 Git；Claude Code 或 Codex 在本机登录过
-2. 克隆这个仓库：`github.com/kadhygh/AgentMonitorOverlay`
+2. 克隆这个仓库：`github.com/chinesex/AgentMonitorOverlay`
 3. 双击 `studio\start-studio.cmd`：第一次会装依赖、编译，然后打开 Studio
 ::more tutorial.html#ch1-source
 ::card 想试远程（测试中）
@@ -48,4 +48,4 @@ AI 标出要看的几处，便签边看边记
 ::more tutorial.html#ch9-self
 ::cta
 - [看详细教程](tutorial.html)
-- [GitHub 仓库](https://github.com/kadhygh/AgentMonitorOverlay)
+- [GitHub 仓库](https://github.com/chinesex/AgentMonitorOverlay)

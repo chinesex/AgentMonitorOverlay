@@ -15,7 +15,7 @@
 会用 AI 编程、自己能处理环境问题的，可以不装平台，直接从源码跑 Studio（下面第 1、2 步跳过，从第 3 步接着看）：
 
 1. 装好 Node 24 LTS 和 Git。模型的登录和上面一样：Claude Code 在终端里登录过；用 Codex 的先 `npm i -g @openai/codex` 并登录。
-2. `git clone https://github.com/kadhygh/AgentMonitorOverlay.git`
+2. `git clone https://github.com/chinesex/AgentMonitorOverlay.git`
 3. 双击 `studio\start-studio.cmd`：需要时先装依赖，然后编译、打开 Studio。数据放在 `studio\.data`。
 4. 也可以在 `studio` 里用命令：`npm ci`，再 `npm start`。
 
@@ -23,7 +23,7 @@
 
 ::scene platform-install
 
-- 登录页的 [[服务器地址]] 填团队服务器，比如 `172.16.8.85:47120`；登录过的服务器会列在 [[最近用过：]] 后面，点一下就填好。
+- 登录页的 [[服务器地址]] 填团队服务器，比如 `192.0.2.10:47120`；登录过的服务器会列在 [[最近用过：]] 后面，点一下就填好。
 - 登录后左边是 [[工具]]、[[环境]]、[[目录]]、[[设置]] 四页，左下角是你的账号。
 - 工具卡片上的状态：[[没装]]、[[已是最新]]、[[有新版]]。有新版时按钮是 [[更新到]] 加版本号；更新不会关掉正在用的工具，下次打开就是新版。
 - 平台默认用稳定通道；想先拿到刚发布的版本，在 [[设置]] → [[更新通道]] 里选 [[测试]]。

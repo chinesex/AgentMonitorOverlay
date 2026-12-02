@@ -52,7 +52,7 @@ interface Stored {
 
 export const RECENT_SERVERS_MAX = 3;
 
-/** `172.16.8.85:47120` → `http://172.16.8.85:47120`; trailing slashes go. The same rule as the relay client's. */
+/** `192.0.2.10:47120` → `http://192.0.2.10:47120`; trailing slashes go. The same rule as the relay client's. */
 export function normalizeServer(server: string): string {
   const s = server.trim().replace(/\/+$/, "");
   return /^https?:\/\//i.test(s) ? s : `http://${s}`;

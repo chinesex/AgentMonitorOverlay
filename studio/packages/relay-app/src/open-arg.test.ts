@@ -21,7 +21,7 @@ describe("parseOpenArg", () => {
   });
 
   it("finds it among the other arguments (a second start's argv has Chromium's own)", () => {
-    expect(parseOpenArg([...exe, "--server", "http://172.16.8.85:47120", "--allow-file-access-from-files", "--open=cowork:t_77", "--original-process-start-time=1"])).toEqual({ kind: "cowork", id: "t_77" });
+    expect(parseOpenArg([...exe, "--server", "http://192.0.2.10:47120", "--allow-file-access-from-files", "--open=cowork:t_77", "--original-process-start-time=1"])).toEqual({ kind: "cowork", id: "t_77" });
   });
 
   it("the last one wins", () => {

@@ -4,9 +4,9 @@ AMO Studio 是一个 Windows 桌面工作台，用来推进有 AI agent 参与�
 
 随它一起的还有两个可以单独使用的小程序：**AMO Reviewer**（Git Review 和查看器）和 **AMO 便签**。
 
-**[看动画展示和快速开始 →](https://kadhygh.github.io/AgentMonitorOverlay/)**　·　[详细教程](https://kadhygh.github.io/AgentMonitorOverlay/tutorial.html)
+**[快速开始 →](studio/docs/tutorial/showcase.md)**　·　[详细教程](studio/docs/tutorial/index.md)
 
-[![AMO 展示页：几个模型同时在跑的看板](docs/images/showcase.png)](https://kadhygh.github.io/AgentMonitorOverlay/)
+[![AMO 展示页：几个模型同时在跑的看板](docs/images/showcase.png)](studio/docs/tutorial/showcase.md)
 
 ![看板](docs/images/board.png)
 
@@ -76,7 +76,7 @@ agent 改完代码，可以把要你看的东西放进一个窗口：未提交�
 
 ## 下载
 
-从本仓库的 **Releases** 下载 Portable 版，解压就能用，不需要安装。有三个包：
+从本仓库的 [Releases](https://github.com/chinesex/AgentMonitorOverlay/releases) 下载 Portable 版，解压就能用，不需要安装。有三个包：
 
 | 文件 | 内容 |
 |---|---|

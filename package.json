@@ -4,10 +4,9 @@
   "private": true,
   "description": "AMO Studio — the project workbench (in studio/).",
   "license": "MIT",
-  "author": "kadhygh",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kadhygh/AgentMonitorOverlay.git"
+    "url": "git+https://github.com/chinesex/AgentMonitorOverlay.git"
   },
   "scripts": {
     "studio": "npm --prefix studio start",

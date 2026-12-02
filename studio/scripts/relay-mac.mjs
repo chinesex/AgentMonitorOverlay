@@ -185,7 +185,7 @@ echo "app: $APP"; echo "data: $DATA"; health`);
   case "admin-password": {
     const password = rest[0] ?? Array.from({ length: 12 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
     remote(`"$NODE" "$APP/amo-relay.mjs" admin-password --data "$DATA" "$(echo ${b64(password)} | base64 -D)"`);
-    console.log(`管理页：http://<服务器>:${PORT}/admin（团队服务器是 http://172.16.8.85:${PORT}/admin）\n管理密码：${password}`);
+    console.log(`管理页：http://<服务器>:${PORT}/admin\n管理密码：${password}`);
     break;
   }
   case "rename": {

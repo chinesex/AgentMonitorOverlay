@@ -59,9 +59,9 @@ powershell -File scripts/relay-service.ps1 start|stop|restart|status [-Passphras
 
 数据在 `%APPDATA%\AMO Relay\server\relay.db`，上传的文件在同一目录的 `files` 下，日志也在这个目录。默认监听 `0.0.0.0:47120`，不设邀请口令，同一网络里谁都能注册。
 
-## 在 Mac 上跑服务（团队用的这台，2026-10-28 起）
+## 在 Mac 上跑服务
 
-服务在团队的 Mac mini 上：`http://172.16.8.85:47120/`。在这台 Windows 上用 `scripts/relay-mac.mjs` 通过 SSH 管它（`~/.ssh/config` 里的别名 `mac`，换机器时设 `SSH_HOST`）：
+在 Windows 上可以用 `scripts/relay-mac.mjs` 通过 SSH 管理 Mac 上的中转服务。设置 `SSH_HOST`，或在 `~/.ssh/config` 配置默认别名 `mac`。
 
 ```
 npm run release -- relay-service      # 发布：生成 release/relay 再 deploy（下面两行是它的底层步骤）
@@ -69,7 +69,7 @@ npm run relay:release                 # 在本机生成 release/relay
 npm run relay:mac -- deploy           # 传到 Mac；只改了界面不重启，服务本身变了会先备份数据库再重启
 npm run relay:mac -- status | start | stop | restart | logs [行数] | backup
 npm run relay:mac -- passwd <名字> [新密码]          # 忘了密码：重设并打印新密码（不填就随机生成 8 位）
-npm run relay:mac -- admin-password [密码]           # 管理页 http://172.16.8.85:47120/admin 的密码（不填就随机生成）
+npm run relay:mac -- admin-password [密码]           # 服务器管理页（/admin）的密码（不填就随机生成）
 npm run relay:mac -- rename <旧名字> <新名字>       # 改登录名（会重启服务；管理页上改不用重启）
 npm run relay:mac -- migrate --from <数据目录> [--force]   # 一次性把另一台的数据搬过来（先备份 Mac 上的）
 ```
