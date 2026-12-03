@@ -1,0 +1,18 @@
+{
+  "runtimeVersion": "1.2.1",
+  "revision": "86b2be215dd3f730b12a8c180364e20697751a32",
+  "sequence": 2,
+  "sha256": "d5b1037d55bc4696684acca71cb61e544c720d355dced25a0ef4d9806df228b5",
+  "changes": {
+    "zh": [
+      "左侧底部的设置旁新增「游戏工作台」快捷入口。",
+      "客户端自动检查界面更新，显示版本和更新摘要。",
+      "点击「更新」即可应用并重新加载界面。"
+    ],
+    "en": [
+      "Open Game Workbench next to Settings at the bottom of the sidebar.",
+      "The desktop checks for interface updates automatically and shows their version and summary.",
+      "Click Update to apply the update and reload the interface."
+    ]
+  }
+}
