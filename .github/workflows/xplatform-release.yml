@@ -1,0 +1,243 @@
+name: XPlatform release builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Draft release tag that will receive the verified packages
+        type: string
+        required: true
+
+concurrency:
+  group: xplatform-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              os: windows,
+              arch: x64,
+              runner: windows-2025,
+              rust: x86_64-pc-windows-msvc,
+              platform: win,
+              target: nsis,
+              ext: exe,
+            }
+          - {
+              os: windows,
+              arch: arm64,
+              runner: windows-11-arm,
+              rust: aarch64-pc-windows-msvc,
+              platform: win,
+              target: nsis,
+              ext: exe,
+            }
+          - {
+              os: macos,
+              arch: x64,
+              runner: macos-15-intel,
+              rust: x86_64-apple-darwin,
+              platform: mac,
+              target: dmg,
+              ext: dmg,
+            }
+          - {
+              os: macos,
+              arch: arm64,
+              runner: macos-latest,
+              rust: aarch64-apple-darwin,
+              platform: mac,
+              target: dmg,
+              ext: dmg,
+            }
+          - {
+              os: linux,
+              arch: x64,
+              runner: ubuntu-24.04,
+              rust: x86_64-unknown-linux-gnu,
+              platform: linux,
+              target: AppImage,
+              ext: AppImage,
+            }
+          - {
+              os: linux,
+              arch: arm64,
+              runner: ubuntu-24.04-arm,
+              rust: aarch64-unknown-linux-gnu,
+              platform: linux,
+              target: AppImage,
+              ext: AppImage,
+            }
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      TARGET_PLATFORM: ${{ matrix.platform }}
+      TARGET_KIND: ${{ matrix.target }}
+      TARGET_EXT: ${{ matrix.ext }}
+      T3CODE_TELEMETRY_CHANNEL: dev
+      T3CODE_TELEMETRY_ENABLED: "false"
+      T3CODE_CLERK_PUBLISHABLE_KEY: ""
+      T3CODE_RELAY_URL: ""
+      VITE_T3CODE_RELAY_URL: ""
+    steps:
+      - name: Verify draft release target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          release_target=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish --jq '(.isDraft | tostring) + ":" + .targetCommitish')
+          test "$release_target" = "true:$GITHUB_SHA"
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build and smoke-test libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick xvfb
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust }}
+
+      - name: Set up build dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Check build architecture and build the desktop bundle
+        run: |
+          set -euo pipefail
+          test "$(node -p 'process.arch')" = "$TARGET_ARCH"
+          version=${RELEASE_TAG#v}
+          node scripts/update-release-package-versions.ts "$version"
+          vp run build:desktop:bundle
+          node apps/desktop/scripts/verify-preload-bundle.mjs
+
+      - name: Package desktop app
+        run: |
+          set -euo pipefail
+          args=(--platform "$TARGET_PLATFORM" --target "$TARGET_KIND" --arch "$TARGET_ARCH"
+                --build-version "${RELEASE_TAG#v}" --skip-build --verbose --output-dir "$GITHUB_WORKSPACE/release")
+          if [[ "$TARGET_PLATFORM" == win ]]; then args+=(--keep-stage); fi
+          node scripts/build-desktop-artifact.ts "${args[@]}"
+
+      - name: Smoke-test packaged desktop app
+        run: |
+          set -euo pipefail
+          check=(node scripts/smoke-desktop-app.ts --game-workbench --artifacts-dir "$RUNNER_TEMP/xplatform-launch-check")
+          case "$TARGET_PLATFORM" in
+            mac)
+              mount="$RUNNER_TEMP/xplatform-launch-dmg"
+              hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$GITHUB_WORKSPACE"/release/*.dmg
+              trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
+              app="$mount/XPlatform.app"
+              codesign --verify --deep --strict "$app"
+              "${check[@]}" --executable "$app/Contents/MacOS/XPlatform"
+              ;;
+            linux)
+              image=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
+              chmod +x "$image"
+              (cd "$RUNNER_TEMP" && "$image" --appimage-extract >/dev/null)
+              xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/xplatform"
+              ;;
+            win)
+              # Exercise the unpacked payload that was embedded in the NSIS installer.
+              exe=$(node --input-type=module -e '
+                import fs from "node:fs";
+                import os from "node:os";
+                import path from "node:path";
+                const suffix = process.env.TARGET_ARCH === "arm64" ? "-arm64" : "";
+                const executable = fs.readdirSync(os.tmpdir())
+                  .filter(name => name.startsWith("t3code-desktop-win-stage-"))
+                  .map(name => path.join(os.tmpdir(), name, "app", "dist", `win${suffix}-unpacked`, "XPlatform.exe"))
+                  .find(file => fs.existsSync(file));
+                if (!executable) throw new Error("Packaged Windows executable not found");
+                console.log(executable);
+              ')
+              "${check[@]}" --executable "$exe"
+              ;;
+          esac
+
+      - name: Upload diagnostic logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xplatform-launch-check-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/xplatform-launch-check
+          if-no-files-found: ignore
+
+      - name: Upload verified package to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          release_target=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish --jq '(.isDraft | tostring) + ":" + .targetCommitish')
+          test "$release_target" = "true:$GITHUB_SHA"
+          shopt -s nullglob
+          files=(release/*."$TARGET_EXT")
+          test "${#files[@]}" = 1
+          package="release/XPlatform-${RELEASE_TAG#v}-$TARGET_OS-$TARGET_ARCH.$TARGET_EXT"
+          mv -- "${files[0]}" "$package"
+          gh release upload "$RELEASE_TAG" "$package" --clobber
+
+  checksums:
+    name: Verify packages and publish checksums to draft
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify every download
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_target=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish --jq '(.isDraft | tostring) + ":" + .targetCommitish')
+          test "$release_target" = "true:$GITHUB_SHA"
+          release_id=$(gh release view "$RELEASE_TAG" --json apiUrl --jq '.apiUrl | split("/") | last')
+          gh api "repos/$GH_REPO/releases/$release_id/assets" > release-assets.json
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const assets = JSON.parse(readFileSync("release-assets.json", "utf8"));
+          const version = process.env.RELEASE_TAG.slice(1);
+          const sums = [];
+          for (const [os, extension] of [["linux", "AppImage"], ["macos", "dmg"], ["windows", "exe"]]) {
+            for (const arch of ["arm64", "x64"]) {
+              const name = `XPlatform-${version}-${os}-${arch}.${extension}`;
+              const item = assets.find(asset => asset.name === name);
+              if (!item || item.state !== "uploaded" || item.size === 0 || !/^sha256:[0-9a-f]{64}$/.test(item.digest)) {
+                throw new Error(`No verified release asset for ${name}`);
+              }
+              sums.push(`${item.digest.slice(7)}  ${name}`);
+            }
+          }
+          writeFileSync("SHA256SUMS.txt", sums.join("\n") + "\n");
+          JS
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber

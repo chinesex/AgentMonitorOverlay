@@ -1,20 +1,28 @@
-# T3 基线
+# XPlatform
 
-这个分支固定到官方 T3 Code v0.1.13，提交 `bc0f04da94f64b5e487c598761a43b4cf06b2ac9`。工作区的 `t3/` 指向原始上游源码，桌面端、Web、会话编排和模型接入都使用该版本。此分支由 XPlatform 项目维护，与 T3 Tools Inc. 无关联。
+XPlatform 是一个面向游戏策划和开发团队的桌面工作台。它将项目、AI 会话、构建脚本和游戏数据检查放在同一个工作区。
 
-## 直接使用
+XPlatform 基于 T3 Code v0.1.13 的 MIT 许可源码，是独立维护的非官方衍生项目，与 T3 Tools, Inc. 无关联。项目保留原版权和许可声明。[上游源码](https://github.com/pingdotgg/t3code/tree/v0.1.13) · [MIT 许可](./LICENSE)
 
-Windows、macOS 和 Linux 的官方安装包由 T3 Tools Inc. 发布。[官方 v0.1.13 下载](https://github.com/pingdotgg/t3code/releases/tag/v0.1.13)
+## 下载与安装
 
-## 从源码运行
+在 [GitHub Releases](https://github.com/chinesex/AgentMonitorOverlay/releases) 选择与你的系统和 CPU 架构匹配的包。每个版本提供 Windows 安装程序、macOS 磁盘映像和 Linux AppImage，并附有 SHA-256 校验文件。
 
-```sh
-git clone --branch t3-baseline --recurse-submodules https://github.com/chinesex/AgentMonitorOverlay.git
-cd AgentMonitorOverlay/t3
-vp i
-vp run dev:desktop
-```
+- Windows 中，普通 Intel 或 AMD 电脑选 x64，Windows on Arm 电脑选 arm64。
+- macOS 中，Apple 芯片选 arm64，Intel 芯片选 x64。
+- Linux 中，`uname -m` 显示 `x86_64` 时选 x64，显示 `aarch64` 时选 arm64。给 AppImage 添加执行权限后即可运行。
 
-使用 Vite+、Node 26.13.1 和 pnpm 12.14.0。平台依赖和测试命令见上游文档。[开发手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/operations/00_development.md)
+## 游戏策划工作台
 
-上游源码采用 MIT 许可证。公开分发派生应用时需使用独立品牌。[MIT 许可证](https://github.com/pingdotgg/t3code/blob/v0.1.13/LICENSE) · [品牌政策](https://github.com/pingdotgg/t3code/blob/v0.1.13/TRADEMARK.md)
+在项目侧栏的右键菜单选择 **游戏工作台**，也可以从 **设置 → 项目** 打开。
+
+- 用原生项目动作分别运行构建脚本，并在对应线程的终端查看日志。
+- 配置市场语言、回退语言、币种和时区，检查本地化表中的缺词、占位符和文本长度。
+- 预览并校验 CSV 或 JSON 数值表，确认后导出候选文件和原表快照。
+- 按项目连接 AppsFlyer、Figma 或兼容的 MCP 服务。实际可查询的数据由服务的授权和报表时效决定。
+
+[使用指南](./docs/user/game-workbench.md)
+
+## 源码构建
+
+使用 `package.json` 中指定的 Node.js 和 pnpm 版本。安装依赖后运行 `pnpm run build:desktop:bundle`。桌面打包由 [GitHub Actions 工作流](./.github/workflows/xplatform-release.yml) 在各目标系统和架构上执行。

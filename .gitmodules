@@ -1,4 +1,0 @@
-[submodule "t3"]
-	path = t3
-	url = https://github.com/pingdotgg/t3code.git
-	shallow = true
