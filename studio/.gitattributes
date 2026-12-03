@@ -1,3 +1,0 @@
-# Windows scripts keep CRLF whatever core.autocrlf says on the machine that clones them.
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
