@@ -29,7 +29,7 @@ const importAll =
 
 describe("importPastedComposerText", () => {
   it("pastes a copied thread link back as the chip it was copied from", () => {
-    const target = threadChipCopyTarget(thread, "Fix the login flow");
+    const target = threadChipCopyTarget(thread, "Fix the login flow", null);
     const imported: Array<ComposerContextClipboardFragment> = [];
     const text = importPastedComposerText(
       clipboard({
@@ -40,6 +40,14 @@ describe("importPastedComposerText", () => {
     );
     expect(text).toBe(`See ${chip("Fix the login flow")}`);
     expect(imported.map((fragment) => fragment.records)).toEqual([target.fragment!.records]);
+  });
+
+  it("makes a chip of a desktop link pasted as plain text", () => {
+    const text = importPastedComposerText(
+      clipboard({ "text/plain": "[Login](xplatform://threads/env-1/thread-1)" }),
+      importAll([]),
+    );
+    expect(text).toBe(chip("Login"));
   });
 
   it("makes a chip of a v2 link pasted without T3's clipboard format", () => {

@@ -93,6 +93,23 @@ describe("thread links", () => {
 });
 
 describe("link round trips", () => {
+  it("writes a desktop prompt when no website is available", () => {
+    const url = buildNewThreadLink({
+      prompt: "Fix the login flow",
+      repository: { owner: "studio", name: "game" },
+      provider: "codex",
+      model: "gpt-5",
+      origin: null,
+    });
+
+    expect(url).toBe(
+      "xplatform://new?prompt=Fix+the+login+flow&repo=studio%2Fgame&provider=codex&model=gpt-5",
+    );
+    expect(promptLinkAppPath(url)).toBe(
+      "/new?prompt=Fix+the+login+flow&repo=studio%2Fgame&provider=codex&model=gpt-5",
+    );
+  });
+
   it("builds a link that parses back to the same prompt", () => {
     const link = buildNewThreadLink({
       prompt: "Swear count & rating?",

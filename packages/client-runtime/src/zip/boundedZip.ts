@@ -33,13 +33,16 @@ export async function boundedZip(
   bytes: ArrayBuffer,
   entryLimit = ARCHIVE_MAX_BYTES,
   limits: {
+    archiveLimit?: number;
     totalLimit?: number;
     xmlLimit?: number;
     ratioFloor?: number;
     markupLimit?: number;
   } = {},
 ) {
-  if (bytes.byteLength > ARCHIVE_MAX_BYTES) throw new ZipError({ code: "file-too-large" });
+  if (bytes.byteLength > (limits.archiveLimit ?? ARCHIVE_MAX_BYTES)) {
+    throw new ZipError({ code: "file-too-large" });
+  }
   checkZipDirectory(bytes, ARCHIVE_MAX_ENTRIES);
   const zip = await JSZip.loadAsync(bytes, { decodeFileName });
   const entries = Object.values(zip.files);

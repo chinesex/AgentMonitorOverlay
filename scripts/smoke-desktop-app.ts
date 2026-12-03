@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalTimers:off
-// Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
+// Launches a packaged desktop app against a seeded app home, opens a thread, and checks its
 // messages render. Release jobs run it so a build whose backend or bundle cannot start fails
 // before it is published.
 import * as NodeChildProcess from "node:child_process";
@@ -24,6 +24,7 @@ const { values } = NodeUtil.parseArgs({
     app: { type: "string" },
     "artifacts-dir": { type: "string" },
     "game-workbench": { type: "boolean" },
+    "interface-updates": { type: "boolean" },
   },
 });
 const executable = values.executable;
@@ -107,16 +108,25 @@ try {
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    if (values["game-workbench"] || values["interface-updates"]) {
+      step = "opening Settings in the default language";
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+    }
     if (values["game-workbench"]) {
       step = "opening the seeded project's game workbench";
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      await page.getByText("Projects", { exact: true }).click();
-      await page.getByRole("button", { name: /^Project scope:/ }).click();
+      await page.locator("[data-settings-section='/settings/projects']").click();
+      await page.getByRole("button", { name: /^项目范围/ }).click();
       await page.getByRole("menuitemradio", { name: "Launch Check", exact: true }).click();
       const workbench = page.locator("#game-workbench");
-      await workbench.getByRole("button", { name: "Add market", exact: true }).waitFor();
-      await workbench.getByRole("button", { name: "Balance tables", exact: true }).waitFor();
+      await workbench.getByRole("button", { name: "添加市场", exact: true }).waitFor();
+      await workbench.getByRole("button", { name: "数值表", exact: true }).waitFor();
       await workbench.getByRole("button", { name: "MCP", exact: true }).waitFor();
+    }
+    if (values["interface-updates"]) {
+      step = "checking that packaged builds expose interface updates";
+      await page.locator("[data-settings-section='/settings/maintenance']").click();
+      await page.getByText("正在使用安装包自带的界面。", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "检查界面更新", exact: true }).waitFor();
     }
   } catch (error) {
     NodeFS.mkdirSync(artifactsDir, { recursive: true });

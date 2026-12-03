@@ -12,6 +12,8 @@ XPlatform 基于 T3 Code v0.1.13 的 MIT 许可源码，是独立维护的非官
 - macOS 中，Apple 芯片选 arm64，Intel 芯片选 x64。
 - Linux 中，`uname -m` 显示 `x86_64` 时选 x64，显示 `aarch64` 时选 arm64。给 AppImage 添加执行权限后即可运行。
 
+首次安装支持界面热更新的版本后，可在应用内获取与该版本匹配的界面更新。[界面更新发布指南](./docs/operations/xplatform-ui-updates.md)
+
 ## 游戏策划工作台
 
 在项目侧栏的右键菜单选择 **游戏工作台**，也可以从 **设置 → 项目** 打开。

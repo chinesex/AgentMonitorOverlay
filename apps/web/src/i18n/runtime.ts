@@ -1,6 +1,7 @@
 import { getTranslationsSnapshot } from "gt-react";
 
 import {
+  ensureClientSettingsHydrated,
   getClientSettings,
   subscribeClientSettings,
   updateClientSettings,
@@ -64,10 +65,15 @@ function activateLocale(locale: string): void {
   for (const listener of listeners) listener();
 }
 
-function applyLanguageSetting(): void {
+function loadLanguageSetting(): Promise<void> {
   // Not desktopBridge.getSystemLocale(): that is the regional/time locale, not the UI language.
   requestedLocale = resolveWebLocaleSelection(getClientSettings().language, navigator.languages);
-  void whenLocaleReady();
+  const locale = requestedLocale.catalogLocale;
+  return loadLocale(locale).then(() => activateLocale(locale));
+}
+
+function applyLanguageSetting(): void {
+  void loadLanguageSetting();
 }
 
 /** GT's own locale setters write the saved setting, which stays the only source of truth. */
@@ -78,13 +84,14 @@ export function persistGTLocale(locale: string): void {
 export function startI18n(): void {
   initializeI18n(persistGTLocale);
   subscribeClientSettings(applyLanguageSetting);
-  applyLanguageSetting();
+  void whenLocaleReady();
 }
 
-/** Resolves once the requested locale's translations are ready; immediate for English. */
+/** Resolve the saved language before rendering, including when settings arrive through desktop IPC. */
 export function whenLocaleReady(): Promise<void> {
-  const locale = requestedLocale.catalogLocale;
-  return loadLocale(locale).then(() => activateLocale(locale));
+  return ensureClientSettingsHydrated()
+    .catch(() => undefined)
+    .then(loadLanguageSetting);
 }
 
 export function subscribeI18n(listener: () => void): () => void {

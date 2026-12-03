@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { DesktopUiUpdateState } from "./desktopUiUpdate.ts";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
@@ -1231,6 +1232,10 @@ export interface DesktopBridge {
   /** With a version, installs only that downloaded build. */
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
+  getUiUpdateState?: () => Promise<DesktopUiUpdateState>;
+  checkForUiUpdate?: () => Promise<DesktopUiUpdateState>;
+  applyUiUpdate?: (expectedRevision: string) => Promise<DesktopUiUpdateState>;
+  rollbackUiUpdate?: () => Promise<DesktopUiUpdateState>;
   cliCommand: {
     getState: () => Promise<DesktopCliCommandState>;
     install: () => Promise<DesktopCliCommandState>;

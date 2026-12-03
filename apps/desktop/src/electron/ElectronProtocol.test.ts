@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { beforeEach, vi } from "vite-plus/test";
 
 const { handleMock, netFetchMock, unhandleMock } = vi.hoisted(() => ({
@@ -128,6 +130,50 @@ describe("ElectronProtocol", () => {
       assert.isNull(forwardedHeaders.get("sec-fetch-site"));
       assert.deepEqual(unhandleMock.mock.calls, [["xplatform-dev"]]);
     }).pipe(Effect.provide(layerProtocol)),
+  );
+
+  it.effect("serves the active interface and still resolves assets from the previous build", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const bundled = yield* fs.makeTempDirectoryScoped();
+      const previous = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const active = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      yield* fs.writeFileString(`${bundled}/index.html`, "<html>bundled</html>");
+      yield* fs.writeFileString(`${previous}/index.html`, "<html>previous</html>");
+      yield* fs.writeFileString(`${previous}/previous.js`, "export default 1;");
+      yield* fs.writeFileString(`${active}/index.html`, "<html>active</html>");
+      const directories = yield* Ref.make<readonly string[]>([active, previous]);
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+      const protocol = yield* ElectronProtocol.ElectronProtocol;
+      yield* protocol.registerDesktopProtocol({
+        scheme: "xplatform",
+        assetDirectory: bundled,
+        getUpdatedAssetDirectories: Ref.get(directories),
+        clerkFrontendApiHostname: undefined,
+      });
+      const request = (pathname: string) =>
+        Effect.promise(() => handler!(new Request(`xplatform://app${pathname}`)));
+
+      const page = yield* request("/settings/maintenance");
+      assert.equal(yield* Effect.promise(() => page.text()), "<html>active</html>");
+      assert.equal(page.headers.get("cache-control"), "no-store");
+      const oldScript = yield* request("/previous.js");
+      assert.equal(yield* Effect.promise(() => oldScript.text()), "export default 1;");
+
+      if ((yield* HostProcess.Platform) !== "win32") {
+        yield* fs.writeFileString(`${bundled}/unrelated.txt`, "outside update directory");
+        yield* fs.symlink(`${bundled}/unrelated.txt`, `${active}/linked.txt`);
+        assert.equal((yield* request("/linked.txt")).status, 404);
+      }
+
+      yield* Ref.set(directories, []);
+      const restoredPage = yield* request("/");
+      assert.equal(yield* Effect.promise(() => restoredPage.text()), "<html>bundled</html>");
+      assert.equal((yield* request("/previous.js")).status, 404);
+    }).pipe(Effect.provide(Layer.merge(layerProtocol, NodeServices.layer))),
   );
 
   it.effect("keeps proxied paths on the configured server", () =>

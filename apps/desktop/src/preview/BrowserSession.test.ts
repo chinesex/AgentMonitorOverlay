@@ -143,7 +143,7 @@ const certificateError = (
 
 /** Answers the certificate prompt with its "Trust…" button. */
 const trustCertificateButton = (options: Electron.MessageBoxOptions): number => {
-  const index = (options.buttons ?? []).findIndex((label) => label.startsWith("Trust"));
+  const index = (options.buttons ?? []).findIndex((label) => label.startsWith("信任"));
   assert.notStrictEqual(index, -1, "the certificate prompt should offer to trust");
   return index;
 };
@@ -425,9 +425,9 @@ describe("BrowserSession", () => {
   it.effect.each([
     {
       permission: "clipboard-read",
-      description: "see text and images copied to the clipboard",
+      description: "想查看复制到剪贴板的文字和图片",
     },
-    { permission: "geolocation", description: "know your location" },
+    { permission: "geolocation", description: "想要获取你的位置" },
   ])("asks once per origin before granting $permission", ({ permission, description }) =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;
@@ -458,9 +458,9 @@ describe("BrowserSession", () => {
       assert.strictEqual(showMessageBox.mock.calls.length, 1);
       assert.strictEqual(
         showMessageBox.mock.calls[0]?.[0].message,
-        `https://allowed.test wants to ${description}`,
+        `https://allowed.test ${description}`,
       );
-      assert.deepStrictEqual(showMessageBox.mock.calls[0]?.[0].buttons, ["Allow", "Block"]);
+      assert.deepStrictEqual(showMessageBox.mock.calls[0]?.[0].buttons, ["允许", "阻止"]);
       // Enter must not accept a prompt the page raised while the user was typing.
       assert.strictEqual(showMessageBox.mock.calls[0]?.[0].defaultId, 1);
 
@@ -505,7 +505,7 @@ describe("BrowserSession", () => {
       assert.isTrue(yield* requestMedia("https://allowed.test/scan", ["video"]));
       assert.strictEqual(
         showMessageBox.mock.calls[0]?.[0].message,
-        "https://allowed.test wants to use your camera",
+        "https://allowed.test 想使用你的摄像头",
       );
       assert.isTrue(yield* requestMedia("https://allowed.test/again", ["video"]));
       assert.isTrue(checkMedia("https://allowed.test", "video"));
@@ -520,7 +520,7 @@ describe("BrowserSession", () => {
       assert.isFalse(yield* requestMedia("https://allowed.test/", ["video", "audio"]));
       assert.strictEqual(
         showMessageBox.mock.calls[2]?.[0].message,
-        "https://allowed.test wants to use your microphone",
+        "https://allowed.test 想使用你的麦克风",
       );
       assert.isTrue(yield* requestMedia("https://allowed.test/", ["video"]));
       assert.isTrue(checkMedia("https://allowed.test", "video"));
@@ -553,7 +553,7 @@ describe("BrowserSession", () => {
       getMediaAccessStatus.mockReset();
       getMediaAccessStatus.mockReturnValue("not-determined");
 
-      // A device macOS has not decided yet: ask the OS, which adds T3 Code to Privacy & Security.
+      // A device macOS has not decided yet: ask the OS, which adds XPlatform to Privacy & Security.
       assert.isTrue(yield* requestMedia("https://first.test/", ["video"]));
       assert.deepStrictEqual(askForMediaAccess.mock.calls, [["camera"]]);
       assert.strictEqual(showMessageBox.mock.calls.length, 1);
@@ -566,7 +566,7 @@ describe("BrowserSession", () => {
       const recoveryShown = yield* Deferred.make<void>();
       const recoveryAnswer = Promise.withResolvers<number>();
       showMessageBox.mockImplementation((options) => {
-        if (options.message.startsWith("macOS blocked")) {
+        if (options.message.startsWith("macOS 已阻止")) {
           Deferred.doneUnsafe(recoveryShown, Effect.void);
           return recoveryAnswer.promise;
         }
@@ -578,12 +578,12 @@ describe("BrowserSession", () => {
       assert.strictEqual(showMessageBox.mock.calls.length, 3);
       assert.strictEqual(
         showMessageBox.mock.calls[1]?.[0].message,
-        "https://second.test wants to use your camera and microphone",
+        "https://second.test 想使用你的摄像头和麦克风",
       );
       // Only the microphone is blocked, so the message does not send the user looking for Camera.
       assert.strictEqual(
         showMessageBox.mock.calls[2]?.[0].message,
-        "macOS blocked T3 Code from using your microphone",
+        "macOS 已阻止 XPlatform 使用你的麦克风",
       );
       assert.isFalse(yield* requestMedia("https://second.test/", ["video", "audio"]));
       assert.strictEqual(showMessageBox.mock.calls.length, 3);
@@ -610,7 +610,7 @@ describe("BrowserSession", () => {
       const recoveryShown = yield* Deferred.make<string>();
       showMessageBox.mockReset();
       showMessageBox.mockImplementation((options) => {
-        if (options.message.startsWith("macOS blocked")) {
+        if (options.message.startsWith("macOS 已阻止")) {
           Deferred.doneUnsafe(recoveryShown, Effect.succeed(options.message));
         }
         return 0;
@@ -627,7 +627,7 @@ describe("BrowserSession", () => {
       assert.strictEqual(askForMediaAccess.mock.calls.length, 0);
       assert.strictEqual(
         yield* Deferred.await(recoveryShown),
-        "macOS blocked T3 Code from using your camera and microphone",
+        "macOS 已阻止 XPlatform 使用你的摄像头和麦克风",
       );
     }).pipe(Effect.provide(layerDarwin)),
   );

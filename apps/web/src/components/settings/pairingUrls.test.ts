@@ -21,4 +21,14 @@ describe("settings pairing URL helpers", () => {
       "https://preview.t3.codes/pair?host=https%3A%2F%2Fhost.tailnet.example.ts.net%3A3773#token=PAIRCODE",
     );
   });
+
+  it("uses direct HTTPS endpoint pairing when no hosted app is configured", () => {
+    vi.stubEnv("VITE_HOSTED_APP_URL", "");
+    const endpoint = "https://host.tailnet.example.ts.net:3773";
+
+    expect(resolveHostedPairingUrl(endpoint, "PAIRCODE")).toBeNull();
+    expect(resolveDesktopPairingUrl(endpoint, "PAIRCODE")).toBe(
+      "https://host.tailnet.example.ts.net:3773/pair#token=PAIRCODE",
+    );
+  });
 });

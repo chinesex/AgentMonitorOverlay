@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { DesktopUpdateChannel } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, type DesktopUpdateChannel } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
@@ -16,6 +16,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
+import * as DesktopUiUpdates from "../updates/DesktopUiUpdates.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
 export class DesktopApplicationMenuActionError extends Schema.TaggedError<DesktopApplicationMenuActionError>()(
@@ -84,7 +85,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
     yield* electronDialog.showMessageBox({
       type: "info",
       title: m(msg("You're up to date!")),
-      message: m(msg("T3 Code {version} is currently the newest version available."), {
+      message: m(msg("XPlatform {version} is currently the newest version available."), {
         version: updateState.currentVersion,
       }),
       buttons: [m(msg("OK"))],
@@ -95,9 +96,9 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update available")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of T3 Code is available."))
-          : m(msg("T3 Code {version} is available."), { version: updateState.availableVersion }),
-      detail: m(msg("You're running T3 Code {version}."), {
+          ? m(msg("A new version of XPlatform is available."))
+          : m(msg("XPlatform {version} is available."), { version: updateState.availableVersion }),
+      detail: m(msg("You're running XPlatform {version}."), {
         version: updateState.currentVersion,
       }),
       buttons: [
@@ -114,8 +115,8 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update downloading")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of T3 Code is already downloading."))
-          : m(msg("T3 Code {version} is already downloading."), {
+          ? m(msg("A new version of XPlatform is already downloading."))
+          : m(msg("XPlatform {version} is already downloading."), {
               version: updateState.availableVersion,
             }),
       buttons: [m(msg("OK"))],
@@ -127,9 +128,11 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update ready")),
       message:
         version === null
-          ? m(msg("A new version of T3 Code is ready to install."))
-          : m(msg("T3 Code {version} is ready to install."), { version }),
-      detail: m(msg("T3 Code will restart to install it. Any running tasks will be interrupted.")),
+          ? m(msg("A new version of XPlatform is ready to install."))
+          : m(msg("XPlatform {version} is ready to install."), { version }),
+      detail: m(
+        msg("XPlatform will restart to install it. Any running tasks will be interrupted."),
+      ),
       buttons: [m(msg("Restart", { $context: "button, restarts the app" })), m(msg("Later"))],
       defaultId: 0,
       cancelId: 1,
@@ -187,6 +190,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
   const clientSettings = yield* Effect.serviceOption(DesktopClientSettings.DesktopClientSettings);
+  const uiUpdates = yield* Effect.serviceOption(DesktopUiUpdates.DesktopUiUpdates);
   const context = yield* Effect.context<DesktopApplicationMenuRuntimeServices>();
   const runPromise = Effect.runPromiseWith(context);
   const runFork = Effect.runForkWith(context);
@@ -235,6 +239,32 @@ export const make = Effect.gen(function* () {
     };
     const mainContentsClick = (command: DesktopWindow.MainWindowContentsCommand) => () => {
       runMenuEffect(command, runMainContentsCommand(command));
+    };
+    const restoreBundledInterface = (): Electron.MenuItemConstructorOptions[] => {
+      if (environment.isDevelopment || Option.isNone(uiUpdates)) return [];
+      const restore = uiUpdates.value.resetToBundled;
+      return [
+        {
+          label: m(msg("Restore Bundled Interface")),
+          click: () => {
+            runMenuEffect(
+              "restore-bundled-interface",
+              Effect.gen(function* () {
+                const state = yield* restore;
+                if (state.status === "error") {
+                  const dialog = yield* ElectronDialog.ElectronDialog;
+                  yield* dialog.showErrorBox(
+                    m(msg("Restore Bundled Interface")),
+                    m(msg("Could not restore the bundled interface.")),
+                  );
+                  return;
+                }
+                yield* runMainContentsCommand("forceReload");
+              }),
+            );
+          },
+        },
+      ];
     };
     const template: Electron.MenuItemConstructorOptions[] = [];
 
@@ -350,6 +380,7 @@ export const make = Effect.gen(function* () {
             accelerator: "Shift+CmdOrCtrl+R",
             click: mainContentsClick("forceReload"),
           },
+          ...restoreBundledInterface(),
           {
             label: m(msg("Toggle Developer Tools")),
             accelerator: environment.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
@@ -431,20 +462,22 @@ export const make = Effect.gen(function* () {
     yield* electronMenu.setApplicationMenu(template);
   }).pipe(Effect.withSpan("desktop.menu.configure"));
 
-  // Load the saved language before the first build so the menu never starts in English.
-  const applySavedLanguage = Effect.gen(function* () {
-    if (Option.isNone(clientSettings)) return;
-    const saved = yield* clientSettings.value.get.pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isSome(saved)) {
-      yield* applyLanguage(saved.value.language).pipe(
-        Effect.provideService(ElectronApp.ElectronApp, electronApp),
-      );
-    }
+  const applyMenuLanguage = Effect.gen(function* () {
+    const saved = Option.isNone(clientSettings)
+      ? Option.none()
+      : yield* clientSettings.value.get.pipe(Effect.orElseSucceed(() => Option.none()));
+    const language = Option.getOrElse(
+      Option.map(saved, (settings) => settings.language),
+      () => DEFAULT_CLIENT_SETTINGS.language,
+    );
+    yield* applyLanguage(language).pipe(
+      Effect.provideService(ElectronApp.ElectronApp, electronApp),
+    );
   });
 
   let rebuildsOnLocaleChange = false;
   return DesktopApplicationMenu.of({
-    configure: applySavedLanguage.pipe(
+    configure: applyMenuLanguage.pipe(
       Effect.andThen(configure),
       Effect.tap(() =>
         Effect.sync(() => {

@@ -4,12 +4,14 @@ import { decodeOptions, gtFallback } from "gt-i18n";
 import { hashMessage } from "gt-i18n/internal";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import chineseCatalog from "./translations/zh.json" with { type: "json" };
 
 type Catalog = Readonly<Record<string, string>>;
 
-const DEFAULT_LOCALE = "en";
+const SOURCE_LOCALE = "en";
+const DEFAULT_UI_LOCALE = "zh";
 
-// English is the source text and loads nothing. Keep the keys in step with gt.config.json.
+// Keep the catalog keys in step with gt.config.json.
 const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: Catalog }>>> = {
   de: () => import("./translations/de.json", { with: { type: "json" } }),
   es: () => import("./translations/es.json", { with: { type: "json" } }),
@@ -19,15 +21,17 @@ const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: Catalo
   "pt-BR": () => import("./translations/pt-BR.json", { with: { type: "json" } }),
   ru: () => import("./translations/ru.json", { with: { type: "json" } }),
   sv: () => import("./translations/sv.json", { with: { type: "json" } }),
-  zh: () => import("./translations/zh.json", { with: { type: "json" } }),
 };
-const SUPPORTED_LOCALES = [DEFAULT_LOCALE, ...Object.keys(CATALOGS)];
+const SUPPORTED_LOCALES = [SOURCE_LOCALE, DEFAULT_UI_LOCALE, ...Object.keys(CATALOGS)];
 
-const loadedCatalogs = new Map<string, Catalog>([[DEFAULT_LOCALE, {}]]);
+const loadedCatalogs = new Map<string, Catalog>([
+  [SOURCE_LOCALE, {}],
+  [DEFAULT_UI_LOCALE, chineseCatalog],
+]);
 const listeners = new Set<() => void>();
-let activeLocale = DEFAULT_LOCALE;
-let activeCatalog: Catalog = {};
-let requestedLocale = DEFAULT_LOCALE;
+let activeLocale = DEFAULT_UI_LOCALE;
+let activeCatalog: Catalog = chineseCatalog;
+let requestedLocale = DEFAULT_UI_LOCALE;
 
 /**
  * Resolves a `msg()` string in the active UI language at call time. Variables are strings so
@@ -38,12 +42,12 @@ export function m(message: string, variables: Readonly<Record<string, string>> =
   const source = typeof decoded?.$_source === "string" ? decoded.$_source : message;
   const options = typeof decoded?.$_source === "string" ? decoded : variables;
   const target =
-    activeLocale === DEFAULT_LOCALE
+    activeLocale === SOURCE_LOCALE
       ? undefined
       : activeCatalog[hashMessage(source, { ...options, $format: "ICU" })];
   // Untranslated text is English, so it takes English plural rules.
   return target === undefined
-    ? gtFallback(source, { ...options, $locale: DEFAULT_LOCALE })
+    ? gtFallback(source, { ...options, $locale: SOURCE_LOCALE })
     : gtFallback(target, { ...options, $locale: activeLocale, $_fallback: source });
 }
 
@@ -70,7 +74,7 @@ export const applyLanguage = Effect.fn("desktop.i18n.applyLanguage")(function* (
     language,
     yield* electronApp.preferredSystemLanguages,
     SUPPORTED_LOCALES,
-    DEFAULT_LOCALE,
+    DEFAULT_UI_LOCALE,
   );
   requestedLocale = locale;
   if (locale === activeLocale) return;

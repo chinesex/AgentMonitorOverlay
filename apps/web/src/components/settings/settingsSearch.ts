@@ -556,6 +556,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Guest links"),
     to: "/settings/labs",
     scope: "environment",
+    cloudOnly: true,
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
@@ -991,9 +992,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "mobile-app",
-    title: msg("Mobile app"),
+    title: msg("T3 Code mobile companion"),
     to: "/settings/about",
     searchTerms: [msg("phone tablet iPhone iPad iOS Android App Store Google Play QR")],
+    cloudOnly: true,
   },
   {
     id: "welcome-page",

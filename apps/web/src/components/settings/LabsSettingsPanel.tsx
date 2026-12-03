@@ -40,7 +40,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt("Beta")}>
         <BoringSidebarRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
-        {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
+        {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow disableOnly />}
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
@@ -131,9 +131,10 @@ function GuestLinksRowWithSignIn() {
   );
 }
 
-function GuestLinksRow() {
+function GuestLinksRow({ disableOnly = false }: { readonly disableOnly?: boolean }) {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
+  const mixed = useScopedSettingsMixed(["guestSharingEnabled"]);
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
   const messages = useMessages();
@@ -146,6 +147,26 @@ function GuestLinksRow() {
       : [primaryPolicy],
     (policy) => managedCapabilityDenial(policy, "connect", messages),
   );
+  if (disableOnly) {
+    if (!settings.guestSharingEnabled && !mixed) return null;
+    return (
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("guest-links")}
+        settingKeys={["guestSharingEnabled"]}
+        description={gt("Turning this off stops every guest link.")}
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => updateSettings({ guestSharingEnabled: false })}
+          >
+            <T>Turn off guest links</T>
+          </Button>
+        }
+      />
+    );
+  }
   return (
     <SettingsRow
       serverScoped
@@ -403,9 +424,9 @@ const AGENT_FEEDBACK_MODE_LABELS: Record<AgentFeedbackMode, string> = {
   auto: msg("Automatic"),
 };
 const AGENT_FEEDBACK_MODE_DESCRIPTIONS: Record<AgentFeedbackMode, string> = {
-  off: msg("Agents send no feedback to the T3 team."),
+  off: msg("Agents do not send feedback reports."),
   "on-request": msg(
-    "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve.",
+    "When you ask, agents prepare an XPlatform feedback report for you to review and approve.",
   ),
   auto: msg("Agents also report app problems they hit on their own, such as a tool that failed."),
 };

@@ -55,7 +55,13 @@ export class ElectronProtocolUnregistrationError extends Schema.TaggedError<Elec
 export type DesktopProtocolRegistrationInput = {
   readonly scheme: string;
   readonly clerkFrontendApiHostname: string | undefined;
-} & ({ readonly targetOrigin: URL } | { readonly assetDirectory: string });
+} & (
+  | { readonly targetOrigin: URL }
+  | {
+      readonly assetDirectory: string;
+      readonly getUpdatedAssetDirectories?: Effect.Effect<readonly string[]>;
+    }
+);
 
 export class ElectronProtocol extends Context.Service<
   ElectronProtocol,
@@ -207,7 +213,7 @@ const proxyRequest = Effect.fn("desktop.protocol.proxyRequest")(function* (
 
 const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   request: Request,
-  assetDirectory: string,
+  input: Extract<DesktopProtocolRegistrationInput, { assetDirectory: string }>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -218,27 +224,45 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   }
   const pathname = Option.getOrNull(Option.liftThrowable(decodeURIComponent)(url.pathname));
   if (pathname === null || pathname.includes("\0")) return new Response(null, { status: 400 });
-  const root = path.resolve(assetDirectory);
-  const assetPath = path.resolve(root, `.${pathname}`);
-  if (assetPath !== root && !assetPath.startsWith(root + path.sep)) {
-    return new Response(null, { status: 404 });
-  }
-  const stat = yield* fileSystem.stat(assetPath).pipe(Effect.orElseSucceed(() => null));
-  let filePath = assetPath;
-  if (stat?.type !== "File") {
-    const wantsHtml = request.headers.get("accept")?.includes("text/html") ?? false;
-    if (path.extname(assetPath) !== "" && !wantsHtml) {
+  const updatedDirectories = yield* input.getUpdatedAssetDirectories ?? Effect.succeed([]);
+  const roots = [...updatedDirectories, input.assetDirectory].map((directory, index) => ({
+    root: path.resolve(directory),
+    fromUpdate: index < updatedDirectories.length,
+  }));
+  const candidates: Array<{ filePath: string; fromUpdate: boolean }> = [];
+  for (const { root, fromUpdate } of roots) {
+    const candidate = path.resolve(root, `.${pathname}`);
+    if (candidate !== root && !candidate.startsWith(root + path.sep)) {
       return new Response(null, { status: 404 });
     }
-    filePath = path.join(root, "index.html");
+    candidates.push({ filePath: candidate, fromUpdate });
   }
-  const contents = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
-  if (contents === null) return new Response(null, { status: 404 });
-  return new Response(request.method === "HEAD" ? null : new Uint8Array(contents), {
-    headers: {
-      "content-type": Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream"),
-    },
-  });
+  const wantsHtml = request.headers.get("accept")?.includes("text/html") ?? false;
+  if (wantsHtml || path.extname(pathname) === "") {
+    for (const { root, fromUpdate } of roots) {
+      candidates.push({ filePath: path.join(root, "index.html"), fromUpdate });
+    }
+  }
+
+  for (const { filePath, fromUpdate } of candidates) {
+    if (fromUpdate) {
+      // The updater returns canonical roots. A link introduced after validation must not be served.
+      const realPath = yield* fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (realPath === null || path.relative(filePath, realPath) !== "") continue;
+    }
+    const stat = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+    if (stat?.type !== "File") continue;
+    const contents = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
+    if (contents === null) continue;
+    const contentType = Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
+    return new Response(request.method === "HEAD" ? null : new Uint8Array(contents), {
+      headers: {
+        "content-type": contentType,
+        ...(contentType === "text/html" ? { "cache-control": "no-store" } : {}),
+      },
+    });
+  }
+  return new Response(null, { status: 404 });
 });
 
 /** @public */
@@ -259,7 +283,7 @@ export const make = Effect.gen(function* () {
             Electron.protocol.handle(input.scheme, async (request) => {
               if ("assetDirectory" in input) {
                 return withContentSecurityPolicy(
-                  await runPromise(serveDesktopAsset(request, input.assetDirectory)),
+                  await runPromise(serveDesktopAsset(request, input)),
                   contentSecurityPolicy,
                 );
               }

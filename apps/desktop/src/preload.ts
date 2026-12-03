@@ -340,6 +340,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   downloadUpdate: () => ipcRenderer.invoke(IpcChannels.UPDATE_DOWNLOAD_CHANNEL),
   installUpdate: (expectedVersion) =>
     ipcRenderer.invoke(IpcChannels.UPDATE_INSTALL_CHANNEL, expectedVersion),
+  getUiUpdateState: () => ipcRenderer.invoke(IpcChannels.UI_UPDATE_GET_STATE_CHANNEL),
+  checkForUiUpdate: () => ipcRenderer.invoke(IpcChannels.UI_UPDATE_CHECK_CHANNEL),
+  applyUiUpdate: (expectedRevision) =>
+    ipcRenderer.invoke(IpcChannels.UI_UPDATE_APPLY_CHANNEL, expectedRevision),
+  rollbackUiUpdate: () => ipcRenderer.invoke(IpcChannels.UI_UPDATE_ROLLBACK_CHANNEL),
   cliCommand: {
     getState: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_GET_STATE_CHANNEL),
     install: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_INSTALL_CHANNEL),

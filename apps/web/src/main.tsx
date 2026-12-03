@@ -31,7 +31,7 @@ const managedAuthShellModule =
 
 export const startup = Promise.all([
   managedAuthShellModule?.then((module) => module.default) ?? null,
-  // Chained so settings have usually hydrated; English resolves without a chunk load.
+  // Wait for the saved language before rendering. English needs no translation chunk.
   router.load().then(whenLocaleReady),
 ])
   .then(([ManagedAuthShell]) => {

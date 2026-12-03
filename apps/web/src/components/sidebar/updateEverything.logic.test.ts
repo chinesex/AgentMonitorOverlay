@@ -105,7 +105,7 @@ describe("collectServerUpdateTargets", () => {
 
   it("says why a disconnected server was skipped when its connection says", () => {
     const replaced =
-      "This address now runs a different T3 Code install (b7a4, not 0359). Remove this connection and add it again.";
+      "This address now runs a different installation (b7a4, expected 0359). Remove this connection and add it again.";
     const { skipped } = collectServerUpdateTargets(
       [
         machine("replaced", "0.0.40", "boot-service", {
@@ -169,7 +169,7 @@ describe("collectServerUpdateTargets", () => {
         entry.label,
         entry.reason,
       ]),
-    ).toEqual([["off", "Example Corp manages T3 Code updates."]]);
+    ).toEqual([["off", "Example Corp manages XPlatform updates."]]);
     expect(
       collectServerUpdateTargets(
         machines.map((entry) => ({
@@ -297,7 +297,7 @@ describe("collectChannelSwitchTargets", () => {
       ["behind-desktop", "update XPlatform on that machine"],
       [
         "no-nightly",
-        "Example Corp manages T3 Code updates. Only stable releases can be installed.",
+        "Example Corp manages XPlatform updates. Only stable releases can be installed.",
       ],
     ]);
   });

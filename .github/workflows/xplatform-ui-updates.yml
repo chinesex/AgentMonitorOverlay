@@ -1,0 +1,134 @@
+name: XPlatform UI-only updates
+
+on:
+  workflow_call:
+    inputs:
+      runtime_version:
+        description: Installed stable XPlatform runtime version
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Validate compatibility and build renderer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUNTIME_VERSION: ${{ inputs.runtime_version }}
+      T3CODE_WEB_SOURCEMAP: "0"
+      T3CODE_TELEMETRY_ENABLED: "false"
+      T3CODE_CLERK_PUBLISHABLE_KEY: ""
+      T3CODE_RELAY_URL: ""
+      VITE_CLERK_PUBLISHABLE_KEY: ""
+      VITE_T3CODE_RELAY_URL: ""
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify changes against the installed runtime tag
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REPOSITORY,,}" = "chinesex/agentmonitoroverlay"
+          [[ "$RUNTIME_VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          git show "refs/tags/v$RUNTIME_VERSION:scripts/xplatform-ui-updates.py" > "$RUNNER_TEMP/xplatform-ui-updates.py"
+          python3 "$RUNNER_TEMP/xplatform-ui-updates.py" validate-source "$RUNTIME_VERSION" "$GITHUB_SHA"
+
+      - name: Install web build dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Build and package the renderer
+        run: |
+          set -euo pipefail
+          (cd apps/web && APP_VERSION="$RUNTIME_VERSION" vp build)
+          node scripts/apply-web-brand-assets.ts production
+          python3 "$RUNNER_TEMP/xplatform-ui-updates.py" pack "$RUNTIME_VERSION" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" apps/web/dist "$RUNNER_TEMP/xplatform-ui-update"
+
+      - name: Upload renderer payload for publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xplatform-ui-update
+          path: ${{ runner.temp }}/xplatform-ui-update
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish the renderer feed
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: xplatform-ui-updates-git
+      cancel-in-progress: false
+    env:
+      RUNTIME_VERSION: ${{ inputs.runtime_version }}
+      FEED_REF: refs/heads/xplatform-ui-updates
+      FEED_REPOSITORY: https://github.com/chinesex/AgentMonitorOverlay.git
+    steps:
+      - name: Download renderer payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xplatform-ui-update
+          path: ${{ runner.temp }}/xplatform-ui-update
+
+      - name: Prepare the feed commit with the installed runtime's validator
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REPOSITORY,,}" = "chinesex/agentmonitoroverlay"
+          [[ "$RUNTIME_VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          feed="$RUNNER_TEMP/xplatform-ui-feed.git"
+          artifact="$RUNNER_TEMP/xplatform-ui-update"
+          validator="$RUNNER_TEMP/xplatform-ui-updates.py"
+          git init --bare "$feed"
+          export GIT_DIR="$feed"
+          git remote add origin "$FEED_REPOSITORY"
+          tag="refs/tags/v$RUNTIME_VERSION"
+          git fetch --no-tags --depth=1 origin "$tag:$tag"
+          git cat-file -e "$tag:apps/desktop/src/updates/DesktopUiUpdates.ts"
+          git show "$tag:scripts/xplatform-ui-updates.py" > "$validator"
+          archive=$(python3 "$validator" verify "$RUNTIME_VERSION" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$artifact")
+          parent=()
+          if git ls-remote --exit-code origin "$FEED_REF" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$FEED_REF"
+            previous=$(git rev-parse FETCH_HEAD)
+            parent=(-p "$previous")
+            git read-tree "$previous"
+            if git cat-file -e "$previous:$RUNTIME_VERSION/manifest.json" 2>/dev/null; then
+              git show "$previous:$RUNTIME_VERSION/manifest.json" > "$RUNNER_TEMP/previous-manifest.json"
+              python3 "$validator" check-previous "$RUNTIME_VERSION" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/previous-manifest.json"
+            fi
+          else
+            status=$?
+            [[ "$status" -eq 2 ]] || exit "$status"
+            git read-tree --empty
+          fi
+          for name in "$archive" manifest.json; do
+            blob=$(git hash-object -w --no-filters "$artifact/$name")
+            git update-index --add --cacheinfo "100644,$blob,$RUNTIME_VERSION/$name"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "Publish XPlatform UI $RUNTIME_VERSION run $GITHUB_RUN_NUMBER")
+          git update-ref "$FEED_REF" "$commit"
+
+      - name: Advance the feed branch
+        env:
+          PUBLISH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          token_header=$(printf 'x-access-token:%s' "$PUBLISH_TOKEN" | base64 -w0)
+          echo "::add-mask::$token_header"
+          git --git-dir="$RUNNER_TEMP/xplatform-ui-feed.git" \
+            -c core.hooksPath=/dev/null \
+            -c "http.extraHeader=Authorization: Basic $token_header" \
+            push "$FEED_REPOSITORY" "$FEED_REF:$FEED_REF"

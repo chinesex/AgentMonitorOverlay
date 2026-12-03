@@ -4,19 +4,49 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Draft release tag that will receive the verified packages
+        description: Draft release tag that will receive the verified native packages
         type: string
-        required: true
+        required: false
+      ui_runtime_version:
+        description: Installed runtime version for a UI-only update (for example 1.2.1)
+        type: string
+        required: false
 
 concurrency:
-  group: xplatform-release-${{ inputs.release_tag }}
+  group: xplatform-release-${{ inputs.ui_runtime_version != '' && format('ui-{0}', inputs.ui_runtime_version) || inputs.release_tag }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  route:
+    name: Select release type
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check release inputs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          UI_RUNTIME_VERSION: ${{ inputs.ui_runtime_version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" && -n "$UI_RUNTIME_VERSION" ]] || [[ -z "$RELEASE_TAG" && -z "$UI_RUNTIME_VERSION" ]]; then
+            echo "Enter exactly one of release_tag or ui_runtime_version." >&2
+            exit 1
+          fi
+
+  ui-update:
+    needs: route
+    if: inputs.ui_runtime_version != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/xplatform-ui-updates.yml
+    with:
+      runtime_version: ${{ inputs.ui_runtime_version }}
+
   package:
+    needs: route
+    if: inputs.ui_runtime_version == ''
     name: ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -160,7 +190,8 @@ jobs:
       - name: Smoke-test packaged desktop app
         run: |
           set -euo pipefail
-          check=(node scripts/smoke-desktop-app.ts --game-workbench --artifacts-dir "$RUNNER_TEMP/xplatform-launch-check")
+          check=(node scripts/smoke-desktop-app.ts --game-workbench --interface-updates
+                 --artifacts-dir "$RUNNER_TEMP/xplatform-launch-check")
           case "$TARGET_PLATFORM" in
             mac)
               mount="$RUNNER_TEMP/xplatform-launch-dmg"

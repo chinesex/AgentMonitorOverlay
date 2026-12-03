@@ -40,6 +40,12 @@ import {
   setUpdateChannel,
 } from "./methods/updates.ts";
 import {
+  applyUiUpdate,
+  checkForUiUpdate,
+  getUiUpdateState,
+  rollbackUiUpdate,
+} from "./methods/uiUpdates.ts";
+import {
   getAppBranding,
   getDatabaseMigrationProgress,
   getLocalEnvironmentBootstraps,
@@ -180,6 +186,10 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(downloadUpdate);
   yield* ipc.handle(installUpdate);
   yield* ipc.handle(checkForUpdate);
+  yield* ipc.handle(getUiUpdateState);
+  yield* ipc.handle(checkForUiUpdate);
+  yield* ipc.handle(applyUiUpdate);
+  yield* ipc.handle(rollbackUiUpdate);
   yield* ipc.handle(getCliCommandState);
   yield* ipc.handle(installCliCommand);
   yield* ipc.handle(uninstallCliCommand);

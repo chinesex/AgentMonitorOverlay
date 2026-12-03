@@ -315,6 +315,20 @@ describe("hosted thread links", () => {
     expect(parseThreadLinkHref("https://evil.test/threads/env-1/thread-1")).toBeNull();
   });
 
+  it("writes an openable XPlatform desktop link when no web origin is available", () => {
+    const thread = ref("env.1", "thread:delegated/mcp%3A1.");
+    const link = hostedThreadLink(thread, null);
+
+    expect(link).toBe("xplatform://threads/env%2E1/thread%3Adelegated%2Fmcp%253A1%2E");
+    expect(parseThreadLinkHref(link)).toEqual(thread);
+    expect(parseThreadLinkHref(`${link}?prompt=go`)).toBeNull();
+    const candidates = [thread, ref("env.1", "thread:delegated/mcp:1.")];
+    expect(threadLinkRefs(`Open ${link}.`, local)).toEqual(candidates);
+    expect(threadLinkRefs(formatHostedThreadLink(thread, "Build", null), local)).toEqual(
+      candidates,
+    );
+  });
+
   it("writes a copied link a reader can follow, labeled when it has a title", () => {
     expect(formatHostedThreadLink(ref("e", "t1"), "Fix [ci]")).toBe(
       "[Fix ci](https://app.t3.codes/threads/e/t1)",

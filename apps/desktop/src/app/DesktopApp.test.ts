@@ -48,6 +48,7 @@ import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
+import * as DesktopUiUpdates from "../updates/DesktopUiUpdates.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
@@ -83,6 +84,7 @@ interface StubbedDesktop {
   readonly record: (event: string) => Effect.Effect<void>;
   readonly windowStarted: Deferred.Deferred<void>;
   readonly registerLinuxUrlHandler: Effect.Effect<void>;
+  readonly registerWindowsUrlHandler?: (scheme: string) => Effect.Effect<boolean>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
@@ -92,6 +94,13 @@ interface StubbedDesktop {
 const runStubbedDesktop = (stub: StubbedDesktop) =>
   Effect.gen(function* () {
     const quitting = yield* Ref.make(false);
+    const uiUpdatesState = Effect.succeed({
+      status: "unsupported" as const,
+      current: null,
+      available: null,
+      previous: null,
+      problem: null,
+    });
     const runApp = DesktopApp.program
       .pipe(
         Effect.provide(NodeCrypto.layer),
@@ -102,6 +111,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(ElectronApp.ElectronApp, {
           setPath: () => Effect.void,
           whenReady: stub.record("ready"),
+          setAsDefaultProtocolClient:
+            stub.registerWindowsUrlHandler ??
+            (() => Effect.die("unexpected protocol registration")),
         } as unknown as ElectronApp.ElectronApp["Service"]),
         Effect.provideService(ElectronDialog.ElectronDialog, {
           showErrorBox: () => Effect.die("unexpected fatal startup error"),
@@ -152,6 +164,14 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(DesktopUpdates.DesktopUpdates, {
           configure: Effect.void,
         } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+        Effect.provideService(DesktopUiUpdates.DesktopUiUpdates, {
+          getState: uiUpdatesState,
+          check: uiUpdatesState,
+          apply: () => uiUpdatesState,
+          rollback: uiUpdatesState,
+          resetToBundled: uiUpdatesState,
+          getAssetDirectories: Effect.succeed([]),
+        }),
         Effect.provideService(DesktopLinuxUrlHandler.DesktopLinuxUrlHandler, {
           register: stub.registerLinuxUrlHandler,
         }),
@@ -253,6 +273,32 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
       Effect.forkScoped,
     );
   });
+
+it.effect(
+  "registers XPlatform links on packaged Windows and starts even if registration is refused",
+  () =>
+    Effect.gen(function* () {
+      const windowStarted = yield* Deferred.make<void>();
+      const registeredSchemes: string[] = [];
+      const app = yield* runStubbedDesktop({
+        localEnvironmentEnabled: true,
+        environment: { platform: "win32" },
+        fileSystem: FileSystem.layerNoop({}),
+        record: () => Effect.void,
+        windowStarted,
+        registerLinuxUrlHandler: Effect.void,
+        registerWindowsUrlHandler: (scheme) =>
+          Effect.sync(() => {
+            registeredSchemes.push(scheme);
+            return false;
+          }),
+      });
+      yield* Deferred.await(windowStarted);
+      yield* (yield* DesktopShutdown.DesktopShutdown).request;
+      yield* Fiber.join(app);
+      assert.deepEqual(registeredSchemes, ["xplatform"]);
+    }).pipe(Effect.provide(DesktopShutdown.layer)),
+);
 
 it.effect.each([false, true])(
   "stops backends together before flushing history and cancels Linux registration, stop defect=%s",

@@ -10,8 +10,22 @@ export interface HostedPairingRequest {
 
 export type HostedAppChannel = "latest" | "nightly";
 
+export function explicitHostedAppUrl(): string | null {
+  return import.meta.env.VITE_HOSTED_APP_URL?.trim() || null;
+}
+
 export function configuredHostedAppUrl(): string {
-  return import.meta.env.VITE_HOSTED_APP_URL?.trim() || DEFAULT_HOSTED_APP_URL;
+  return explicitHostedAppUrl() ?? DEFAULT_HOSTED_APP_URL;
+}
+
+export function clipboardAppOrigin(
+  location: Pick<Location, "protocol" | "origin"> | undefined = typeof window === "undefined"
+    ? undefined
+    : window.location,
+): string | null {
+  const configured = explicitHostedAppUrl();
+  if (configured !== null) return configured;
+  return location?.protocol === "http:" || location?.protocol === "https:" ? location.origin : null;
 }
 
 function configuredBackendUrl(): string {
@@ -72,8 +86,10 @@ export function buildHostedPairingUrl(input: {
   readonly host: string;
   readonly token: string;
   readonly label?: string | null;
-}): string {
-  const url = new URL("/pair", configuredHostedAppUrl());
+}): string | null {
+  const hostedAppUrl = explicitHostedAppUrl();
+  if (hostedAppUrl === null) return null;
+  const url = new URL("/pair", hostedAppUrl);
   url.searchParams.set("host", input.host);
 
   const label = input.label?.trim();
