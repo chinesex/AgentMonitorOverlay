@@ -1,3 +1,5 @@
+import { KindIcon } from "../board/KindIcon.js";
+
 /** 远程's icon (2026-10-29): two computers, linked — on the top bar's button and on 「← 远程」. */
 export function RemoteIcon() {
   return (
@@ -21,6 +23,8 @@ export function BackButton({ label, onClick }: { label: string; onClick(): void 
       </svg>
       {label === "远程" ? (
         <RemoteIcon />
+      ) : label === "项目" ? (
+        <KindIcon kind="workspace" />
       ) : label === "画布" ? (
         <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="1.8" y="2.5" width="5" height="3.6" rx="0.8" />

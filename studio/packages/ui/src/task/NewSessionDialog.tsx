@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { REMOTE_SESSION_TITLE_SINCE, type ModelProfile, type NewSessionInput, type SessionOptions, type Task } from "@amo-studio/protocol";
+import { REMOTE_SESSION_TITLE_SINCE, type ModelProfile, type NewSessionInput, type SessionOptions, type Task, type Workspace } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import { Modal } from "../lib/Modal.js";
 import { activeModel, useProfileChoices } from "../lib/choices.js";
@@ -31,7 +31,19 @@ export interface NewSessionRemote {
   sessionTitle: boolean;
 }
 
-export function NewSessionDialog({ link, task, profiles, remote, busy, onClose, onStart }: { link: HostLink; task: Task; profiles: readonly ModelProfile[]; remote?: NewSessionRemote; busy: boolean; onClose(): void; onStart(input: NewSessionInput): void }) {
+type NewSessionDialogProps = {
+  link: HostLink;
+  profiles: readonly ModelProfile[];
+  busy: boolean;
+  error?: string;
+  onClose(): void;
+  onStart(input: NewSessionInput): void;
+} & (
+  | { task: Pick<Task, "id" | "title">; remote?: NewSessionRemote; workspace?: never }
+  | { task?: never; remote?: never; workspace: Pick<Workspace, "id" | "name"> }
+);
+
+export function NewSessionDialog({ link, task, workspace, profiles, remote, busy, error, onClose, onStart }: NewSessionDialogProps) {
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [pick, setPick] = useState<ModelPick>(() => ({ profileId: remote ? (remote.allowed[0] ?? "") : (defaultProfile(profiles)?.id ?? ""), model: null }));
@@ -53,7 +65,8 @@ export function NewSessionDialog({ link, task, profiles, remote, busy, onClose, 
   const model = !remote && choices ? activeModel(choices, pick.model ? { model: pick.model } : {}) : undefined;
   // The MCP a session of this model would have in the task (a copy's: read on its computer, through the same route).
   const mcpOk = !remote || remote.mcp;
-  const mcp = useMcpOffer(mcpOk && pick.profileId && !remote?.blocked ? () => call(link, "GET /api/mcp/offer", {}, undefined, { task: task.id, profile: pick.profileId }) : null, `${task.id} ${pick.profileId}`);
+  const owner: Record<string, string> = task ? { task: task.id } : { workspace: workspace.id };
+  const mcp = useMcpOffer(mcpOk && pick.profileId && !remote?.blocked ? () => call(link, "GET /api/mcp/offer", {}, undefined, { ...owner, profile: pick.profileId }) : null, `${task ? `task:${task.id}` : `workspace:${workspace.id}`} ${pick.profileId}`);
   // Another model may have another list (Codex: none to pick): what was changed goes.
   useEffect(() => setMcpWant({}), [pick.profileId]);
 
@@ -86,7 +99,7 @@ export function NewSessionDialog({ link, task, profiles, remote, busy, onClose, 
         <span className="modal-title" id="new-session-title">
           新会话
         </span>
-        <span className="fork-from">{remote ? `在 ${remote.name} 上的「${task.title}」里` : `在「${task.title}」里`}</span>
+        <span className="fork-from">{remote ? `在 ${remote.name} 上的「${task?.title}」里` : `在「${task?.title ?? workspace?.name}」里`}</span>
       </div>
       <div className="fork-field">
         <span className="fork-label">名称</span>
@@ -184,10 +197,11 @@ export function NewSessionDialog({ link, task, profiles, remote, busy, onClose, 
           {remote.blocked}
         </span>
       )}
+      {error && <span className="form-error" role="alert">{error}</span>}
       <div className="fork-actions">
-        <span className="settings-hint">{remote ? `会话在 ${remote.name} 上跑，用那边的模型账号` : "同一任务里的会话共用任务的项目文件夹"}</span>
+        <span className="settings-hint">{remote ? `会话在 ${remote.name} 上跑，用那边的模型账号` : task ? "同一任务里的会话共用任务的项目文件夹" : "会话在此项目文件夹中运行"}</span>
         <span className="spacer" />
-        <button type="button" className="btn-ghost" onClick={onClose}>
+        <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
           取消
         </button>
         <button type="button" className="btn-primary" disabled={!ready} onClick={submit} data-testid={remote ? "remote-start" : "new-session-start"}>

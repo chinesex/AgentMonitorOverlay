@@ -6,6 +6,7 @@ import type { ModelProfile, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { CodexRuntime } from "../../runtime/codex/codex-runtime.js";
 import { FakeServers } from "../../runtime/codex/fake-servers.test-support.js";
+import { StaticCredentialReader } from "../../runtime/credentials.js";
 import { HostService } from "../../service.js";
 import { Store } from "../../store/store.js";
 import { ReadModel } from "../../mcp/read-model.js";
@@ -32,7 +33,7 @@ beforeEach(() => {
   // Sessions on "c" (a Claude model, whose MCP is picked per session) run on the fake Codex server as "p" with what they were given.
   const start = runtime.startSession.bind(runtime);
   runtime.startSession = (input) => start({ ...input, profileId: input.profileId === "c" ? "p" : input.profileId });
-  service = new HostService(store, runtime, PROFILES, { commonDir: join(root, "common") });
+  service = new HostService(store, runtime, PROFILES, { commonDir: join(root, "common"), credentials: new StaticCredentialReader({}) });
   mkdirSync(join(root, "alpha"));
   alpha = store.addWorkspace({ path: join(root, "alpha"), name: "alpha" });
   service.mcp.create({ name: "figma", spec: { type: "stdio", command: "npx", args: ["figma-mcp"], env: { FIGMA_KEY: "sk-secret" } }, note: "设计稿" });

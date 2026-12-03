@@ -367,7 +367,11 @@ export class CodexEvents {
         const sent = typeof clientId === "string" ? st.sent.get(clientId) : undefined;
         if (sent) {
           st.sent.delete(clientId as string);
-          this.core.updateItem(sent.itemId, (it) => (it.type === "user" ? withDelivery(it, undefined) : it));
+          this.core.updateItem(sent.itemId, (it) => {
+            if (it.type !== "user") return it;
+            const delivered = withDelivery(it, undefined);
+            return it.harnessCommandId ? { ...delivered, raw: { runtime: "codex", ...raw } } : delivered;
+          });
           return;
         }
         const content = (item.content ?? []) as Array<{ type?: string; text?: unknown; path?: unknown }>;

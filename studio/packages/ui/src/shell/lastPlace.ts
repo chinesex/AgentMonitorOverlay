@@ -1,5 +1,5 @@
 import type { Scope } from "../board/Board.js";
-import type { View } from "./views.js";
+import { PROJECT_SECTIONS, type ProjectView, type View } from "./views.js";
 import { readStoredJson, writeStoredJson } from "../lib/stored.js";
 
 // Where the workbench was left (2026-10-15): the page (board, canvas, new task, or a task) and the left column's scope,
@@ -9,10 +9,16 @@ const PLACE_KEY = "amo.lastPlace";
 const SESSIONS_KEY = "amo.lastSessions";
 const MAX_SESSIONS = 100;
 
-type Back = { kind: "board" } | { kind: "canvas" } | { kind: "panorama" };
-type SavedView = { kind: "board" } | { kind: "canvas" } | { kind: "panorama" } | { kind: "new" } | { kind: "task"; taskId: string; back?: Back };
+type Back = { kind: "board" } | { kind: "canvas" } | { kind: "panorama" } | ProjectView;
+type SavedView = Back | { kind: "new" } | { kind: "task"; taskId: string; back?: Back };
 
-const isBack = (v: unknown): v is Back => !!v && typeof v === "object" && ((v as Back).kind === "board" || (v as Back).kind === "canvas" || (v as Back).kind === "panorama");
+function savedOrigin(v: unknown): Back | undefined {
+  if (!v || typeof v !== "object" || !("kind" in v)) return undefined;
+  if (v.kind === "board" || v.kind === "canvas" || v.kind === "panorama") return { kind: v.kind };
+  if (v.kind !== "project" || !("workspaceId" in v) || typeof v.workspaceId !== "string" || !v.workspaceId) return undefined;
+  const section = "section" in v ? PROJECT_SECTIONS.find((key) => key === v.section) : undefined;
+  return { kind: "project", workspaceId: v.workspaceId, ...(section ? { section } : {}) };
+}
 
 const readJson = readStoredJson;
 const writeJson = writeStoredJson;
@@ -35,20 +41,19 @@ export function readPlace(): { view: View; scope: Scope } {
   const v = p?.view;
   if (v?.kind === "task" && typeof v.taskId === "string") {
     const sessionId = lastSessions()[v.taskId];
-    return { view: { kind: "task", taskId: v.taskId, ...(typeof sessionId === "string" ? { sessionId } : {}), ...(isBack(v.back) ? { back: v.back } : {}) }, scope };
+    const back = savedOrigin(v.back);
+    return { view: { kind: "task", taskId: v.taskId, ...(typeof sessionId === "string" ? { sessionId } : {}), ...(back ? { back } : {}) }, scope };
   }
-  if (v?.kind === "canvas" || v?.kind === "panorama" || v?.kind === "new") return { view: { kind: v.kind }, scope };
-  return { view: { kind: "board" }, scope };
+  const saved = savedOrigin(v);
+  if (saved?.kind === "project") return { view: saved, scope: { kind: "workspace", id: saved.workspaceId } };
+  return { view: saved ?? { kind: v?.kind === "new" ? "new" : "board" }, scope };
 }
 
 /** Keeps the page and scope in front (other pages come back as the board). */
 export function savePlace(view: View, scope: Scope): void {
-  const saved: SavedView =
-    view.kind === "task"
-      ? { kind: "task", taskId: view.taskId, ...(isBack(view.back) ? { back: { kind: view.back.kind } } : {}) }
-      : view.kind === "canvas" || view.kind === "panorama" || view.kind === "new"
-        ? { kind: view.kind }
-        : { kind: "board" };
+  const back = view.kind === "task" ? savedOrigin(view.back) : undefined;
+  const saved: SavedView = view.kind === "task" ? { kind: "task", taskId: view.taskId, ...(back ? { back } : {}) }
+    : savedOrigin(view) ?? { kind: view.kind === "new" ? "new" : "board" };
   writeJson(PLACE_KEY, { view: saved, scope });
 }
 

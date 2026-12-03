@@ -9,8 +9,13 @@ import type { ReadPlace } from "../task/readPlace.js";
 
 // `nav` changes when Focus asks for a session, so an already open task page re-opens on that session.
 // `back`: the page the new-task or task page was opened from, where its "←" returns (the board when absent).
+export const PROJECT_SECTIONS = ["sessions", "build", "settings", "tables", "mcp"] as const;
+export type ProjectSection = (typeof PROJECT_SECTIONS)[number];
+export type ProjectView = { kind: "project"; workspaceId: string; section?: ProjectSection };
+
 export type View =
   | { kind: "board" }
+  | ProjectView
   /** `callout`: a question on the canvas to open (from Focus, 画布审阅 2026-10-27); `nav` changes with each ask. */
   | { kind: "canvas"; callout?: string; nav?: number }
   /** 全景 (设置 → 测试功能, 2026-11-01): the topic in scope as a tilted map, one lane per task. */
@@ -23,9 +28,9 @@ export type View =
    */
   | { kind: "task"; taskId: string; sessionId?: string; nav?: number; back?: View; created?: boolean; passage?: Passage; scroll?: ReadPlace };
 
-const BACK_LABEL: Partial<Record<View["kind"], string>> = { board: "看板", canvas: "画布", panorama: "全景" };
+const BACK_LABEL: Partial<Record<View["kind"], string>> = { board: "看板", canvas: "画布", panorama: "全景", project: "项目" };
 
-/** Where a page's "←" goes and what it says: the page it came from when that is the board, a canvas or 全景, else the board. */
+/** Where a page's "←" goes and what it says. */
 export function backTo(back: View | undefined): { view: View; label: string } {
   return back && BACK_LABEL[back.kind] ? { view: back, label: BACK_LABEL[back.kind]! } : { view: { kind: "board" }, label: "看板" };
 }
@@ -36,7 +41,7 @@ export function backTo(back: View | undefined): { view: View; label: string } {
  */
 export function withOrigin(next: View, current: View): View {
   if ((next.kind !== "task" && next.kind !== "new") || next.back) return next;
-  const origin = current.kind === "board" || current.kind === "canvas" || current.kind === "panorama" ? current : current.kind === "task" || current.kind === "new" ? current.back : undefined;
+  const origin = BACK_LABEL[current.kind] ? current : current.kind === "task" || current.kind === "new" ? current.back : undefined;
   return origin ? { ...next, back: origin } : next;
 }
 

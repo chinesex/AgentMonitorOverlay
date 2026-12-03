@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +53,64 @@ async function call<T>(host: RunningHost, method: string, path: string, body?: u
   if (res.status !== 200) throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
   return data;
 }
+
+describe("Durable thread commands", () => {
+  async function thread(host: RunningHost) {
+    const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+    const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", { workspaceId: ws.id, firstSession: { profileId: "p-ds" } });
+    return { ws, session, endpoint: `/api/workspaces/${ws.id}/threads/${session.id}/commands` };
+  }
+
+  it("returns the same persisted receipt for concurrent retries and dispatches the prompt once", async () => {
+    const host = await boot();
+    const { ws, session, endpoint } = await thread(host);
+    const command = { commandId: "retryable", type: "thread.turn.start", text: "unique prompt" };
+    const [first, second] = await Promise.all([call(host, "POST", endpoint, command), call(host, "POST", endpoint, command)]);
+    expect(first).toMatchObject({ commandId: "retryable", workspaceId: ws.id, sessionId: session.id, provider: "codex", profileId: "p-ds", status: "accepted", mode: "start" });
+    expect(second).toEqual(first);
+    await expect.poll(() => host.service.store.listItems(session.id).filter((item) => item.type === "user" && item.text.includes("unique prompt"))).toMatchObject([{ harnessCommandId: "retryable" }]);
+    expect(host.service.store.db.prepare("SELECT payload FROM harness_commands WHERE command_id = ?").get(command.commandId)).toMatchObject({ payload: null });
+    await expect(call(host, "POST", endpoint, { ...command, text: "changed prompt" })).rejects.toThrow(/409/);
+
+    await host.shutdown();
+    const restarted = await boot();
+    expect(await call(restarted, "POST", endpoint, command)).toEqual(first);
+    expect(servers.fakes.size).toBe(0);
+  });
+
+  it("checks bearer authorization, exact project scope and archive state before returning a receipt", async () => {
+    const host = await boot();
+    const { ws, session, endpoint } = await thread(host);
+    const otherPath = join(root, "other");
+    mkdirSync(otherPath);
+    const other = await call<Workspace>(host, "POST", "/api/workspaces", { path: otherPath });
+    const command = { commandId: "scoped", type: "thread.turn.interrupt" };
+    const res = await fetch(`${host.info.url}${endpoint}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command) });
+    expect(res.status).toBe(401);
+    expect(await call(host, "POST", endpoint, command)).toMatchObject({ status: "accepted" });
+    await expect(call(host, "POST", `/api/workspaces/${other.id}/threads/${session.id}/commands`, command)).rejects.toThrow(/404/);
+    await call(host, "POST", `/api/workspaces/${ws.id}/archive`);
+    await expect(call(host, "POST", endpoint, command)).rejects.toThrow(/409/);
+  });
+
+  it("recovers commands queued before dispatch and refuses to resend a command whose dispatch outcome is unknown", async () => {
+    const first = await boot();
+    const { ws, session, endpoint } = await thread(first);
+    const pending = { commandId: "safe-to-recover", type: "thread.turn.interrupt" };
+    const inFlight = { commandId: "unknown-outcome", type: "thread.turn.start", text: "possibly delivered" };
+    const seed = first.service.store.db.prepare("INSERT INTO harness_commands (command_id, command_type, workspace_id, session_id, provider, profile_id, fingerprint, status, payload) VALUES (?, ?, ?, ?, 'codex', 'p-ds', ?, ?, ?)");
+    for (const [command, status] of [[pending, "queued"], [inFlight, "dispatching"]] as const) {
+      const payload = JSON.stringify(command);
+      seed.run(command.commandId, command.type, ws.id, session.id, createHash("sha256").update(payload).digest("hex"), status, payload);
+    }
+    await first.shutdown();
+
+    const restarted = await boot();
+    await expect.poll(() => restarted.service.store.db.prepare("SELECT status FROM harness_commands WHERE command_id = ?").get(pending.commandId)).toMatchObject({ status: "accepted" });
+    expect(await call(restarted, "POST", endpoint, inFlight)).toMatchObject({ status: "uncertain" });
+    expect(servers.fakes.size).toBe(0);
+  });
+});
 
 describe("Game project workbench", () => {
   it("blocks regular Host shutdown while builds are running or queued", async () => {

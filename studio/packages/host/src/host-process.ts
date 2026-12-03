@@ -354,6 +354,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
       },
     });
     mcp = { url: `${http.url}/mcp`, token: mcpToken };
+    service.sessions.recoverHarnessCommands();
     if (options.teamLink) {
       service.teamLink.start(options.teamLink);
       service.teamRelay.start();
@@ -401,7 +402,9 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
         service.teamRelay.stop();
         service.remote.stop();
         service.teamLink.stop();
+        const commandsStopped = service.sessions.stopHarnessCommands();
         await finalHttp.close();
+        await commandsStopped;
         await service.projects.stopGameBuilds();
         await finalClaude.closeAll();
         await finalDsh.closeAll();

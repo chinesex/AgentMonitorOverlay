@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { experimentalEnabled, inTurn, isCommon, type ModelOption, type SubsessionNote, type SubsessionSetup, type Workspace, asyncAnswerText, composeAnnotationRefs, composeRoleUpdate, formContent, type Attachment, type SessionOptions, type ProfileChoices, type ApprovalDecision, type ForkRequest, type ForkTurn, type Id, type QuestionAnswer, type QuestionReply, type Session, type SessionItem, type TerminalAttach } from "@amo-studio/protocol";
+import { experimentalEnabled, inTurn, isCommon, type HarnessReceipt, type ModelOption, type SubsessionNote, type SubsessionSetup, type Workspace, asyncAnswerText, composeAnnotationRefs, composeRoleUpdate, formContent, type Attachment, type SessionOptions, type ProfileChoices, type ApprovalDecision, type ForkRequest, type ForkTurn, type Id, type QuestionAnswer, type QuestionReply, type Session, type SessionItem, type TerminalAttach } from "@amo-studio/protocol";
 import type { SendMode, SendOptions } from "../../runtime/runtime.js";
 import type { TerminalHandle } from "../../terminal/launcher.js";
 import { HostError, isRemoteCopy, optionValue, boundedText, TERMINAL_TOKEN_ENV } from "../../core/shared.js";
@@ -15,6 +15,7 @@ import { fillDefaults, readModelPrefs } from "../../core/model-prefs.js";
 import { SessionInbox } from "./inbox.js";
 import { readSetups, rememberSetups } from "./setups.js";
 import { forkTurns, itemsThrough } from "./fork.js";
+import { HarnessCommands } from "./harness.js";
 import { newId, type SessionItemInput } from "../../store/store.js";
 
 /** Options with some changed (model, effort, permission: a value, or null / "" back to the default; fast: a boolean or null). */
@@ -46,12 +47,25 @@ const busy = (s: Session) => inTurn(s.status);
 export class SessionsFeature extends Feature<"attachments" | "collab" | "config" | "mcp" | "remote" | "review" | "tasks"> {
   /** Messages from agents and from Studio: held until the session is free (inbox.ts). */
   readonly inbox = new SessionInbox(this.host, this);
+  private readonly harness = new HarnessCommands(this.host, this);
 
   /** Terminals that hold a Claude session (handoff); closing one gives the session back. */
   private readonly handoffs = new Map<Id, TerminalHandle>();
 
   /** One reclaim at a time per session, or the terminal's additions would be imported twice. */
   private readonly reclaiming = new Map<Id, Promise<Session>>();
+
+  dispatchHarnessCommand(workspaceId: Id, sessionId: Id, command: unknown): Promise<HarnessReceipt> {
+    return this.harness.dispatch(workspaceId, sessionId, command);
+  }
+
+  recoverHarnessCommands(): void {
+    this.harness.recover();
+  }
+
+  stopHarnessCommands(): Promise<void> {
+    return this.harness.stop();
+  }
 
   /** Renames a session in its own runtime (the stored title follows the runtime's name). */
   renameSession(sessionId: Id, titleIn: unknown): Promise<Session> {

@@ -167,15 +167,14 @@ export class CodexRuntime extends RuntimeBase {
     // The person's next message is the answer to request_user_input_async (the card, or typed by hand).
     this.asks.closeAsync(sessionId);
     const setDelivery = (itemId: Id, delivery: UserDelivery | undefined) => this.updateItem(itemId, (it) => (it.type === "user" ? withDelivery(it, delivery) : it));
+    const pictures = images.map((a) => ({ id: a.id, path: a.path }));
+    const message = { type: "user" as const, text, ...(pictures.length ? { images: pictures } : {}), ...(options.harnessCommandId ? { harnessCommandId: options.harnessCommandId } : {}) };
     let row = again;
     if (st.activeTurnId) {
       // Studio's row from the start; Codex echoes the id back with the message once it read it (events.ts).
       const clientId = randomUUID();
       if (row) setDelivery(row, "waiting");
-      else {
-        const pictures = images.map((a) => ({ id: a.id, path: a.path }));
-        row = this.appendItem(sessionId, { type: "user", text, ...(pictures.length ? { images: pictures } : {}), delivery: "waiting" }, { method: "user/steer", turnId: st.activeTurnId }).id;
-      }
+      else row = this.appendItem(sessionId, { ...message, delivery: "waiting" }, { method: "user/steer", turnId: st.activeTurnId }).id;
       const entry = { itemId: row, kind: "steer" as const, input };
       st.sent.set(clientId, entry);
       try {
@@ -197,6 +196,7 @@ export class CodexRuntime extends RuntimeBase {
       }
     }
     // A row shown already goes with an id, so its echo settles it rather than adding another.
+    if (!row && options.harnessCommandId) row = this.appendItem(sessionId, message, { method: "user/start" }).id;
     const clientId = row ? randomUUID() : undefined;
     if (row && clientId) {
       setDelivery(row, undefined);

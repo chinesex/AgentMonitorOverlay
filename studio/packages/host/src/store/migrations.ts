@@ -368,4 +368,25 @@ export const MIGRATIONS: readonly Migration[] = [
   `
   ALTER TABLE sessions ADD COLUMN rank REAL;
   `,
+  // 28: Host-owned thread command intake and delivery receipts.
+  `
+  CREATE TABLE harness_commands (
+    command_id TEXT PRIMARY KEY NOT NULL,
+    command_type TEXT NOT NULL CHECK (command_type IN ('thread.turn.start', 'thread.turn.interrupt')),
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'dispatching', 'accepted', 'failed', 'uncertain')),
+    payload TEXT,
+    mode TEXT CHECK (mode IN ('start', 'steer', 'queue')),
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK ((status IN ('queued', 'dispatching')) = (payload IS NOT NULL))
+  );
+  CREATE INDEX harness_commands_session ON harness_commands(session_id);
+  CREATE INDEX harness_commands_pending ON harness_commands(status) WHERE status IN ('queued', 'dispatching');
+  `,
 ];

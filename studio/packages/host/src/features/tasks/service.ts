@@ -6,6 +6,7 @@ import { inTurn, isCommon, MAIN_CANVAS_ID, removeTask, sessionSiblings, TASK_COL
 import { HostError, sessionOptions, sessionMoving, LEGACY_COMMON_WORKSPACE_KEY, COMMON_NAME, SCHEDULER_TASK_KEY } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import { fillDefaults, readModelPrefs } from "../../core/model-prefs.js";
+import { newId } from "../../store/store.js";
 import { checkSetups } from "../sessions/setups.js";
 
 /** Tasks: creating, renaming, moving, archiving, their sessions; bringing older data into structure v2. */
@@ -167,6 +168,22 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     const session = input.firstSession ? await this.startSession({ taskId: task.id, topicId: null }, workspace, first) : null;
     if (session && setups.length) this.f.sessions.rememberSetups(session.id, setups);
     return { task: this.store.getTask(task.id)!, session };
+  }
+
+  async createProjectThread(workspaceId: Id, input: NewSessionInput) {
+    if (input.workspaceId !== undefined && input.workspaceId !== workspaceId) {
+      throw new HostError("bad_request", "会话必须在选定的项目中创建");
+    }
+    const images = this.firstImages(input);
+    const { text = "", attachments: _attachments, title: givenTitle, ...options } = input;
+    const title = givenTitle?.trim() || text.trim().split("\n")[0]?.slice(0, 60);
+    const { task, session } = await this.createTask({ workspaceId, title: title || "新会话", firstSession: { ...options, ...(title ? { title } : {}) } });
+    const thread = session!;
+    if (!text.trim() && !images.length) return { task, session: thread };
+    const firstTurn = await this.f.sessions.dispatchHarnessCommand(workspaceId, thread.id, {
+      commandId: newId("cmd"), type: "thread.turn.start", text, attachments: images,
+    });
+    return { task, session: this.store.getSession(thread.id) ?? thread, firstTurn };
   }
 
   /**

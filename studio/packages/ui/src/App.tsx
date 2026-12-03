@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import { isCommon } from "@amo-studio/protocol";
 import { OPEN_SETTINGS_EVENT } from "./mcp/shared.js";
 import type { Scope } from "./board/Board.js";
 import { ScopeNav } from "./board/ScopeNav.js";
@@ -62,8 +63,12 @@ export function App() {
   }, [view, scope]);
   const nav = useNavHistory();
   const go = (dir: -1 | 1) => {
-    const tasks = host.kind === "ready" ? host.state.tasks : [];
-    const place = navHistory.step(dir, (p) => p.view.kind !== "task" || tasks.some((t) => t.id === (p.view as { taskId: string }).taskId));
+    const state = host.kind === "ready" ? host.state : null;
+    const place = navHistory.step(dir, ({ view }) => {
+      if (view.kind === "task") return !!state?.tasks.some((task) => task.id === view.taskId);
+      if (view.kind === "project") return !!state?.workspaces.some((workspace) => workspace.id === view.workspaceId && !workspace.archivedAt && !isCommon(workspace));
+      return true;
+    });
     if (!place) return;
     restoring.current = true;
     setScope(place.scope);
@@ -92,7 +97,10 @@ export function App() {
     };
   }, []);
   // A task or new-task page remembers where it was opened from (stage 14), whoever opens it: its "←" goes back there.
-  const setView = (next: View) => setShownView((current) => withOrigin(next, current));
+  const setView = (next: View) => {
+    if (next.kind === "project") setScope((current) => current.kind === "workspace" && current.id === next.workspaceId ? current : { kind: "workspace", id: next.workspaceId });
+    setShownView((current) => withOrigin(next, current));
+  };
   const focus = useFocusToggle();
   const unreadMail = useUnreadMail(host.kind === "ready" ? host.link : NO_LINK);
   const openDecisions = useOpenDecisions(host.kind === "ready" ? host.link : NO_LINK);
@@ -233,6 +241,7 @@ export function App() {
   useEffect(() => {
     if (!ready) return;
     if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView({ kind: "board" });
+    if (view.kind === "project" && !ready.workspaces.some((w) => w.id === view.workspaceId && !w.archivedAt && !isCommon(w))) setShownView({ kind: "board" });
     const gone =
       (scope.kind === "topic" && !ready.topics.some((t) => t.id === scope.id && !t.archivedAt)) ||
       (scope.kind === "workspace" && !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt));
@@ -319,7 +328,7 @@ export function App() {
           live={live}
           onScope={(s) => {
             setScope(s);
-            setView({ kind: "board" });
+            setView(s.kind === "workspace" ? { kind: "project", workspaceId: s.id } : { kind: "board" });
           }}
           onSettings={() => setSettingsOpen({ at: Date.now() })}
           // 全景 (11-04): from the left column, not a tab; a task opened from it counts as in it.

@@ -44,4 +44,14 @@ describe("last place", () => {
     expect(kept.t3).toBe("again");
     expect(kept.t4).toBeUndefined();
   });
+
+  it("restores direct project workbench tabs and the exact origin of a project's thread", () => {
+    const scope = { kind: "workspace", id: "game" } as const;
+    const view = { kind: "project", workspaceId: "game", section: "tables" } as const;
+    savePlace(view, scope);
+    expect(readPlace()).toEqual({ view, scope });
+    savePlace({ kind: "task", taskId: "t1", sessionId: "fork", back: view }, scope);
+    rememberSession("t1", "fork");
+    expect(readPlace()).toEqual({ view: { kind: "task", taskId: "t1", sessionId: "fork", back: view }, scope });
+  });
 });

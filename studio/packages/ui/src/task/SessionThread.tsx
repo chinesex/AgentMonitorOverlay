@@ -112,17 +112,41 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
     }
   }
   const approve = (approvalId: string, decision: ApprovalDecision) => (session ? run(() => call(link, "POST /api/approvals/:approvalId", { approvalId }, { sessionId: session.id, decision })) : Promise.resolve());
+  // Keep the command ID if the response was lost. Retrying the same draft reads the Host's receipt.
+  const pendingSend = useRef<{ key: string; id: string } | null>(null);
   async function send(text: string, attachments: string[], now = false, subsessions: SubsessionSetup[] = []): Promise<boolean> {
     if (!session) return false;
     try {
       const referred = annotationRefs.list.map((a) => a.id);
-      await call(link, "POST /api/sessions/:id/messages", { id: session.id }, { text, ...(attachments.length ? { attachments } : {}), ...(referred.length ? { annotations: referred } : {}), ...(now ? { now: true } : {}), ...(subsessions.length ? { subsessions } : {}) });
+      const body = { text, ...(attachments.length ? { attachments } : {}), ...(referred.length ? { annotations: referred } : {}), ...(now ? { now: true } : {}), ...(subsessions.length ? { subsessions } : {}) };
+      if (session.runtime === "remote") {
+        await call(link, "POST /api/sessions/:id/messages", { id: session.id }, body);
+      } else {
+        const key = JSON.stringify([link.url, session.workspaceId, session.id, body]);
+        const attempt = pendingSend.current?.key === key ? pendingSend.current : { key, id: crypto.randomUUID() };
+        pendingSend.current = attempt;
+        const receipt = await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, { ...body, commandId: attempt.id, type: "thread.turn.start" });
+        if (receipt.status !== "uncertain" && pendingSend.current === attempt) pendingSend.current = null;
+        if (receipt.status !== "accepted") {
+          onError(receipt.error ?? (receipt.status === "uncertain" ? "发送结果待确认，请先查看会话记录。" : "消息发送失败。"));
+          return false;
+        }
+      }
       annotationRefs.sent();
       return true;
     } catch (err) {
       onError(err instanceof HostApiError ? err.message : String(err));
       return false;
     }
+  }
+  async function interrupt() {
+    if (!session) return;
+    if (session.runtime === "remote") {
+      await call(link, "POST /api/sessions/:id/interrupt", { id: session.id });
+      return;
+    }
+    const receipt = await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, { commandId: crypto.randomUUID(), type: "thread.turn.interrupt" });
+    if (receipt.status !== "accepted") throw new Error(receipt.error ?? "停止结果待确认，请查看会话状态。");
   }
   /** 立即发送 a waiting message, 重新发送 one never read (2026-11-02). */
   const deliver = (itemId: string, action: DeliveryAction) => {
@@ -166,7 +190,7 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
         onApprove={(item, decision) => void approve(item.approvalId, decision)}
         onJump={onJump}
         onSend={send}
-        onInterrupt={() => session && void run(() => call(link, "POST /api/sessions/:id/interrupt", { id: session.id }))}
+        onInterrupt={() => void run(interrupt)}
         onDelivery={deliver}
         {...(sendNowOff ? { sendNowOff } : {})}
         typingHold={experimentalOn(settings?.experimentalFeatures, "typing-hold")}

@@ -30,6 +30,8 @@ export type SendMode = "start" | "steer" | "queue";
 /** `now` (立即发送, 2026-11-02): while a turn runs, the model reads the message at once (the turn's step gives way). */
 export interface SendOptions {
   now?: boolean;
+  /** The durable Host command that supplied this message, when sent through the project harness. */
+  harnessCommandId?: Id;
 }
 
 export interface RuntimeEvents {

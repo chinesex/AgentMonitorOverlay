@@ -106,6 +106,23 @@ describe("Host API", () => {
     expect(state.profiles.map((p) => p.id)).toEqual(["p-ds"]);
   });
 
+  it("opens a new project thread and submits its first turn through the harness", async () => {
+    const alpha = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "alpha") });
+    const beta = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "beta") });
+    const path = `/api/workspaces/${alpha.id}/threads`;
+    const prompt = "检查 Android 构建前的工作";
+    expect((await api("POST", path, { profileId: "p-ds", workspaceId: beta.id, text: prompt })).status).toBe(400);
+    const created = await ok<{ task: Task; session: Session; firstTurn: { status: string; sessionId: string; workspaceId: string; commandId: string } }>("POST", path, { profileId: "p-ds", text: prompt });
+    expect(created.task.workspaceId).toBe(alpha.id);
+    expect(created.session).toMatchObject({ workspaceId: alpha.id, taskId: created.task.id, title: prompt });
+    expect(created.firstTurn).toMatchObject({ status: "accepted", workspaceId: alpha.id, sessionId: created.session.id });
+    const retry = await ok("POST", `${path}/${created.session.id}/commands`, { commandId: created.firstTurn.commandId, type: "thread.turn.start", text: prompt });
+    expect(retry).toEqual(created.firstTurn);
+    const all = await ok<StateSnapshot>("GET", "/api/state");
+    expect(all.tasks.filter((task) => task.workspaceId === beta.id)).toHaveLength(0);
+    expect((await items(created.session.id)).filter((item) => item.type === "user")).toMatchObject([{ text: expect.stringContaining(prompt), harnessCommandId: created.firstTurn.commandId }]);
+  });
+
   it("creates a task with its first session and streams the reply", async () => {
     const { task, session } = await createTask("hello there");
     expect(task).toMatchObject({ title: "hello there", column: "doing" });

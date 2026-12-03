@@ -36,3 +36,4 @@ export * from "./reviewprogress.js";
 export * from "./refs.js";
 
 export * from "./game-project.js";
+export * from "./harness.js";

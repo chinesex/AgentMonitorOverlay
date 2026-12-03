@@ -23,6 +23,7 @@ const scopeKey = (s: Scope) => (s.kind === "all" ? "all" : `${s.kind}:${s.id}`);
 export function samePlace(a: Place, b: Place): boolean {
   if (a.view.kind !== b.view.kind || scopeKey(a.scope) !== scopeKey(b.scope)) return false;
   if (a.view.kind === "task" && b.view.kind === "task") return a.view.taskId === b.view.taskId && (a.view.sessionId ?? null) === (b.view.sessionId ?? null);
+  if (a.view.kind === "project" && b.view.kind === "project") return a.view.workspaceId === b.view.workspaceId && (a.view.section ?? "sessions") === (b.view.section ?? "sessions");
   return true;
 }
 

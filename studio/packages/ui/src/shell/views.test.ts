@@ -20,4 +20,11 @@ describe("where a task page returns", () => {
     expect(withOrigin({ kind: "task", taskId: "t1", back: { kind: "board" } }, { kind: "canvas" })).toEqual({ kind: "task", taskId: "t1", back: { kind: "board" } });
     expect(withOrigin({ kind: "canvas" }, { kind: "task", taskId: "t1", back: { kind: "board" } })).toEqual({ kind: "canvas" });
   });
+
+  it("returns an opened thread to its project landing", () => {
+    const project = { kind: "project", workspaceId: "game" } as const;
+    const thread = withOrigin({ kind: "task", taskId: "quests", sessionId: "branch" }, project);
+    expect(thread).toMatchObject({ taskId: "quests", sessionId: "branch", back: project });
+    expect(backTo(thread.kind === "task" ? thread.back : undefined)).toEqual({ view: project, label: "项目" });
+  });
 });

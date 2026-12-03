@@ -1,3 +1,4 @@
+import type { NewSessionInput } from "@amo-studio/protocol";
 import type { HostService } from "../../service.js";
 import { route, type Route, str, obj } from "../../http/route.js";
 import { HostError } from "../../core/shared.js";
@@ -15,6 +16,13 @@ export function projectsRoutes(service: HostService): Route[] {
     route("PATCH /api/workspaces/:id", ({ params, body }) => service.projects.updateWorkspace(params.id!, obj(body))),
     route("POST /api/workspaces/:id/archive", ({ params }) => service.projects.archiveWorkspace(params.id!)),
     route("POST /api/workspaces/:id/unarchive", ({ params }) => service.projects.unarchiveWorkspace(params.id!)),
+    route("POST /api/workspaces/:id/threads", ({ params, body }) => {
+      const input = obj(body);
+      str(input.profileId, "profileId");
+      if (input.title !== undefined) str(input.title, "title");
+      if (input.text !== undefined) str(input.text, "text");
+      return service.tasks.createProjectThread(params.id!, input as unknown as NewSessionInput);
+    }),
     route("GET /api/workspaces/:id/game", ({ params }) => service.projects.gameSettings(params.id)),
     route("PUT /api/workspaces/:id/game", ({ params, body }) => service.projects.saveGameSettings(params.id, body)),
     route("GET /api/workspaces/:id/game/builds", ({ params }) => service.projects.gameBuilds.list(service.projects.gameWorkspace(params.id))),

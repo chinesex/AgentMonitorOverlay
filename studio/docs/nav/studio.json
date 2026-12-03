@@ -117,10 +117,11 @@
       "label": "游戏项目工作台（构建、市场、本地化和数值表）",
       "aliases": ["游戏工作台", "Unity", "Android 构建", "海外本地化", "数值表", "AppsFlyer", "Figma"],
       "category": "host",
-      "purpose": "编辑项目里的游戏工作台按项目保存构建命令、市场和连接目标。构建队列在 Host 执行。工程内的 CSV 与 JSON 表先预览和检查，再导出候选版本和备份。",
+      "purpose": "打开左栏项目直接进入会话列表，可开新会话或打开已有会话和分支，也可切到构建、市场、表格和 MCP。构建由 Host 排队执行。工程内的 CSV 与 JSON 表先预览和检查，再导出候选版本和备份。",
       "anchors": [
         { "path": "studio/packages/host/src/features/projects/game-project.ts", "anchor": "export function readGameProjectSettings", "label": "项目配置及请求校验" },
-        { "path": "studio/packages/ui/src/board/GameProjectDialog.tsx", "anchor": "export function GameProjectDialog", "label": "工作台入口与构建历史" }
+        { "path": "studio/packages/ui/src/project/ProjectPage.tsx", "anchor": "export const projectView", "label": "项目入口和会话列表" },
+        { "path": "studio/packages/ui/src/board/GameProjectContent.tsx", "anchor": "export function GameProjectContent", "label": "构建、市场及表格内容" }
       ],
       "next": ["studio/plans/game-project-workbench.md"],
       "related": ["studio.tasks", "studio.mcpServers"]
