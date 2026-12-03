@@ -1,10 +1,8 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 
-// Access to API keys that old AMO stored in the Windows Credential Manager under
-// `AgentMonitorOverlay/model-provider/<id>` (UTF-8 blob). Keys never leave memory except as child-process env vars.
-// Studio only reads them; the one entry it writes is the Claude subscription token the person saves in 设置 → 模型凭据
-// (HostService keeps that list). The secret reaches PowerShell in its environment, never on its command line or in its
-// script; stdout is UTF-8 (it was the console code page, which garbled anything but ASCII on its way back, 2026-10-20).
+// The Host's model and MCP credentials use the current user's system store. The original Windows target name stays the
+// same so old AMO model keys still work. Unix helpers receive secrets on stdin. PowerShell receives them in its own
+// environment, separate from any agent process; its stdout is UTF-8 even on older Windows consoles.
 
 export interface CredentialReader {
   /** The secret, or null when the entry does not exist. */
@@ -20,6 +18,122 @@ export interface CredentialStore extends CredentialReader {
 export const CREDENTIAL_TARGET_PREFIX = "AgentMonitorOverlay/model-provider/";
 
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const HELPER_TIMEOUT_MS = 4_000;
+const READ_RETRY_MS = 10_000;
+
+export class SystemCredentialError extends Error {}
+
+function checkId(id: string): void {
+  if (!ID_PATTERN.test(id)) throw new Error(`invalid credential id: ${id}`);
+}
+
+/** Does not require a keyring at startup. Writes use the system store or report how to enable it. */
+export function createSystemCredentialStore(platform = process.platform): CredentialStore {
+  if (platform === "win32") return new WindowsCredentialReader();
+  if (platform === "darwin") return new NativeCredentialStore(macCredential);
+  if (platform === "linux") return new NativeCredentialStore(linuxCredential);
+  return new NativeCredentialStore(() => { throw new SystemCredentialError("此操作系统没有可用的系统凭据服务"); });
+}
+
+type CredentialAction = "read" | "write" | "remove";
+type CredentialBackend = (action: CredentialAction, id: string, value?: string) => string | null;
+
+class NativeCredentialStore implements CredentialStore {
+  private readonly cache = new Map<string, string | null>();
+  private retryReadAt = 0;
+
+  constructor(private readonly perform: CredentialBackend) {}
+
+  read(id: string): string | null {
+    checkId(id);
+    const cached = this.cache.get(id);
+    if (cached !== undefined) return cached;
+    if (Date.now() < this.retryReadAt) return null;
+    try {
+      const secret = this.perform("read", id);
+      this.cache.set(id, secret);
+      return secret;
+    } catch {
+      // Settings can ask for many keys at once. Retry later if the store times out or is locked.
+      this.retryReadAt = Date.now() + READ_RETRY_MS;
+      return null;
+    }
+  }
+
+  write(id: string, secret: string): void {
+    checkId(id);
+    const value = secret.trim();
+    this.perform("write", id, value);
+    this.cache.set(id, value || null);
+    this.retryReadAt = 0;
+  }
+
+  remove(id: string): void {
+    checkId(id);
+    this.perform("remove", id);
+    this.cache.set(id, null);
+    this.retryReadAt = 0;
+  }
+}
+
+// security add-generic-password puts the credential in argv, and its interactive mode limits the input line to 4 KiB.
+// The built-in osascript bridge calls the Security framework and reads the password bytes from a private stdin pipe.
+const MAC_KEYCHAIN_SCRIPT = String.raw`
+ObjC.import("Foundation");
+ObjC.import("Security");
+
+function run(argv) {
+  const [action, service, account] = argv;
+  const query = $.NSMutableDictionary.new;
+  query.setObjectForKey($.kSecClassGenericPassword, $.kSecClass);
+  query.setObjectForKey($(service), $.kSecAttrService);
+  query.setObjectForKey($(account), $.kSecAttrAccount);
+
+  if (action === "read") {
+    query.setObjectForKey($.NSNumber.numberWithBool(true), $.kSecReturnData);
+    const result = Ref();
+    const status = $.SecItemCopyMatching(query, result);
+    const data = status === 0 ? ObjC.unwrap(result[0].base64EncodedStringWithOptions(0)) : undefined;
+    return JSON.stringify({status, data});
+  }
+  if (action === "remove") return JSON.stringify({status: $.SecItemDelete(query)});
+
+  const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  const values = $.NSMutableDictionary.new;
+  values.setObjectForKey(data, $.kSecValueData);
+  let status = $.SecItemUpdate(query, values);
+  if (status === -25300) {
+    const item = query.mutableCopy;
+    item.addEntriesFromDictionary(values);
+    status = $.SecItemAdd(item, null);
+    if (status === -25299) status = $.SecItemUpdate(query, values);
+  }
+  return JSON.stringify({status});
+}`;
+
+function macCredential(action: CredentialAction, id: string, value?: string): string | null {
+  const result = spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", MAC_KEYCHAIN_SCRIPT, action, CREDENTIAL_TARGET_PREFIX, id], { encoding: "utf8", input: value, timeout: HELPER_TIMEOUT_MS, stdio: ["pipe", "pipe", "ignore"] });
+  if (result.status === 0) {
+    try {
+      const record = JSON.parse(result.stdout) as { status?: number; data?: string };
+      if (record.status === 0) return record.data ? Buffer.from(record.data, "base64").toString("utf8").trim() || null : null;
+      if (record.status === -25300 && action !== "write") return null;
+    } catch {
+      // The helper's result is intentionally kept out of diagnostics.
+    }
+  }
+  throw new SystemCredentialError("无法访问 macOS 钥匙串。请解锁钥匙串并确认 XPlatform 可以访问它");
+}
+
+function linuxCredential(action: CredentialAction, id: string, value?: string): string | null {
+  const attributes = ["service", CREDENTIAL_TARGET_PREFIX, "credential", id];
+  const args = action === "write" ? ["store", `--label=XPlatform · ${id}`, ...attributes] : [action === "read" ? "lookup" : "clear", ...attributes];
+  const result = spawnSync("/usr/bin/secret-tool", args, { encoding: "utf8", input: value, timeout: HELPER_TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"] });
+  if (result.status === 0) return action === "read" ? result.stdout.trim() || null : null;
+  if (result.status === 1 && !result.stderr && action !== "write") return null;
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new SystemCredentialError("Linux 缺少 secret-tool。请安装 libsecret-tools 并启用桌面钥匙串服务");
+  throw new SystemCredentialError("无法访问 Linux Secret Service。请启动并解锁桌面钥匙串服务");
+}
 
 const POWERSHELL_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"];
 
@@ -151,37 +265,47 @@ export class WindowsCredentialReader implements CredentialStore {
   }
 
   read(credentialId: string): string | null {
-    if (!ID_PATTERN.test(credentialId)) throw new Error(`invalid credential id: ${credentialId}`);
+    checkId(credentialId);
     if (this.cache.has(credentialId)) return this.cache.get(credentialId)!;
     if (process.platform !== "win32" || this.complete) return null;
     // The script holds only the target name; the secret comes back on stdout.
-    const out = this.powershell(readScript(this.prefix + credentialId)).trim();
-    const secret = out.length ? out : null;
-    this.cache.set(credentialId, secret);
-    return secret;
+    try {
+      const out = this.powershell(readScript(this.prefix + credentialId)).trim();
+      const secret = out.length ? out : null;
+      this.cache.set(credentialId, secret);
+      return secret;
+    } catch {
+      return null;
+    }
   }
 
   write(credentialId: string, secret: string): void {
-    if (!ID_PATTERN.test(credentialId)) throw new Error(`invalid credential id: ${credentialId}`);
+    checkId(credentialId);
     if (process.platform !== "win32") throw new Error("the Credential Manager is only available on Windows");
     this.powershell(writeScript(this.prefix + credentialId, false), secret);
     this.cache.set(credentialId, secret.trim());
   }
 
   remove(credentialId: string): void {
-    if (!ID_PATTERN.test(credentialId)) throw new Error(`invalid credential id: ${credentialId}`);
+    checkId(credentialId);
     if (process.platform !== "win32") return;
     this.powershell(writeScript(this.prefix + credentialId, true));
     this.cache.set(credentialId, null);
   }
 
   private powershell(script: string, secret?: string): string {
-    return execFileSync("powershell", POWERSHELL_ARGS, {
-      encoding: "utf8",
-      windowsHide: true,
-      input: script,
-      ...(secret === undefined ? { stdio: ["pipe", "pipe", "ignore"] } : { env: { ...process.env, [SECRET_ENV]: secret }, stdio: ["pipe", "pipe", "pipe"] }),
-    });
+    try {
+      return execFileSync("powershell", POWERSHELL_ARGS, {
+        encoding: "utf8",
+        windowsHide: true,
+        input: script,
+        timeout: 20_000,
+        stdio: ["pipe", "pipe", "ignore"],
+        ...(secret === undefined ? {} : { env: { ...process.env, [SECRET_ENV]: secret } }),
+      });
+    } catch {
+      throw new SystemCredentialError("无法访问 Windows 凭据管理器。请确认系统可以运行 PowerShell，并启用了凭据管理器");
+    }
   }
 }
 

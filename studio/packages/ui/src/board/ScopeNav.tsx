@@ -532,7 +532,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
                 )}
                 <label className="stack-field">
                   或输入路径
-                  <input className="field" value={path} onChange={(e) => setPath(e.target.value)} placeholder="D:\\Projects\\MyGame" aria-label="项目路径" />
+                  <input className="field" value={path} onChange={(e) => setPath(e.target.value)} placeholder={window.amo?.folders ? "D:\\Projects\\MyGame" : "/path/to/MyGame"} aria-label="项目路径" />
                 </label>
                 {error && (
                   <span className="form-error" role="alert">

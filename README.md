@@ -1,6 +1,6 @@
 # XPlatform
 
-XPlatform 是一个 Windows 桌面工作台，用来推进有 AI agent 参与的项目：人决定做什么、批准什么，agent 在会话里干活。看板管任务，画布看全局，每个任务下面可以开多个和模型的会话（Codex、Claude、DeepSeek）。对话、审批、看改动、写批注，都在同一个工作台里完成。
+XPlatform 是一个桌面工作台，用来推进有 AI agent 参与的项目：人决定做什么、批准什么，agent 在会话里干活。看板管任务，画布看全局，每个任务下面可以开多个和模型的会话（Codex、Claude、DeepSeek）。对话、审批、看改动、写批注，都在同一个工作台里完成。
 
 随它一起的还有两个可以单独使用的小程序：**AMO Reviewer**（Git Review 和查看器）和 **AMO 便签**。
 
@@ -81,21 +81,21 @@ agent 改完代码，可以把要你看的东西放进一个窗口：未提交�
 
 - **提示词模板**：常开的同一类任务，把提示词存成模板；在输入框里打 @ →「提示词模板…」选一条就粘进来。可以全局用或只在某个项目里出现，也可以让 AI 按你的要求帮你加。
 - **agent 之间协作**：受管会话自带 AMO 的 MCP 工具，可以读看板、任务和画布，写自己任务的进度和交接，给别的会话留言，向你提问。它们不能移动看板列，也不能自己开会话。
-- **数据在本机**：一个本机后台服务（Host）管理会话和数据，关掉窗口会话也不会断。密钥放在 Windows 凭据管理器里。
+- **数据在本机**：一个本机后台服务（Host）管理会话和数据，关掉窗口会话也不会断。密钥由系统凭据服务保存。
 
 ## 下载
 
-从本仓库的 [Releases](https://github.com/chinesex/AgentMonitorOverlay/releases) 下载 Portable 版，解压就能用，不需要安装。有三个包：
+从 [GitHub Releases](https://github.com/chinesex/AgentMonitorOverlay/releases) 下载对应系统和 CPU 架构的包。
 
-| 文件 | 内容 |
-|---|---|
-| `XPlatform-<版本>-portable.zip` | 完整的工作台，包含 AMO Reviewer 和 AMO 便签 |
-| `AMO-Reviewer-<版本>-portable.zip` | 只有 AMO Reviewer |
-| `AMO-Notes-<版本>-portable.zip` | 只有 AMO 便签 |
+| 系统 | Intel／AMD 64 位 | ARM64 | 启动方式 |
+|---|---|---|---|
+| Windows 10／11 | `windows-x64.zip` | `windows-arm64.zip` | 解压后打开 `XPlatform.exe` |
+| macOS 13 及更新版本 | `macos-x64.zip` | `macos-arm64.zip`（Apple 芯片） | 解压后打开 `XPlatform.app` |
+| Linux | `linux-x64.tar.gz` | `linux-arm64.tar.gz` | 解压后运行目录里的 `launch-xplatform`，需要桌面环境与 Electron 运行库 |
 
-解压后双击里面的 exe。Studio 第一次打开时会让你选数据目录，默认是 exe 旁边的 `data` 文件夹，整个文件夹拷走，数据就跟着走。详细说明见 [studio/README.md](studio/README.md)。
+Windows 初次启动可选择数据目录。macOS 默认写入 `~/Library/Application Support/XPlatform`，Linux 默认写入 `~/.config/XPlatform`（遵循 `XDG_CONFIG_HOME`）。三个系统都可通过 `AMO_STUDIO_DATA_DIR` 指定位置。
 
-目前只支持 Windows。
+macOS 预发行包采用临时签名，尚未通过 Apple 公证。macOS 使用钥匙串保存密钥。Linux 使用系统密钥环保存 MCP 和模型密钥，需安装 `secret-tool` 并运行 Secret Service。各系统可用的模型取决于本机安装的 CLI。
 
 ## 支持的模型
 

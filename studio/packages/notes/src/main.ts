@@ -439,7 +439,8 @@ function setOpenAtLogin(on: boolean): void {
     (globalThis as { __notesOpenAtLogin?: boolean }).__notesOpenAtLogin = on;
     return;
   }
-  // Portable: AMO Notes.exe, or AMO Studio.exe told which program to run (--amo-app=notes, its launcher).
+  if (process.platform === "linux") return;
+  // Portable: AMO Notes.exe, or XPlatform.exe told which program to run (--amo-app=notes, its launcher).
   const args = app.isPackaged ? [...process.argv.filter((a) => a.startsWith("--amo-app=")), "--hidden"] : [app.getAppPath(), "--hidden"];
   // Before its own name (AMO.Notes, 10-24) the entry was Electron's default one; that one goes when it starts this.
   const legacy = { name: "electron.app.Electron", path: process.execPath, args };
@@ -632,7 +633,11 @@ async function start(): Promise<void> {
   });
 
   if (!testMode && !trayByPlatform) {
-    createTray();
+    try { createTray(); }
+    catch (err) {
+      if (process.platform === "win32") throw err;
+      console.error("AMO 便签托盘不可用:", err);
+    }
     // Made now, out of sight, so the first right-click shows it at once.
     trayMenu = createTrayMenu();
   }

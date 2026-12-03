@@ -44,8 +44,9 @@ const APP_ICON = join(here, "..", "assets", "icon.png");
 /** Studio's version, handed to the Host it starts (its /api/health says it, for the AMO platform); "dev" from the sources. */
 const STUDIO_VERSION = app.isPackaged ? app.getVersion() : "dev";
 // The portable build is Electron itself with Studio in resources/app; the exe's folder is the portable root.
-const portableDir = process.env.AMO_STUDIO_PORTABLE_DIR ?? (app.isPackaged ? dirname(process.execPath) : null);
-const dataChoice = resolveDataDir({ env: process.env, portableDir, studioRoot, platformDataDir: app.isPackaged ? platformDataDir(app.getAppPath(), process.env) : null });
+const portableDir = process.env.AMO_STUDIO_PORTABLE_DIR ?? (app.isPackaged && process.platform === "win32" ? dirname(process.execPath) : null);
+const installedDataDir = app.isPackaged && !portableDir ? join(app.getPath("appData"), "XPlatform") : null;
+const dataChoice = resolveDataDir({ env: process.env, portableDir, studioRoot, installedDataDir, platformDataDir: app.isPackaged && process.platform === "win32" ? platformDataDir(app.getAppPath(), process.env) : null });
 const dataDir = dataChoice.dataDir;
 
 // Experiments for the resize flicker (2026-10-15; off unless set when starting the app): use the GPU even when
@@ -57,7 +58,7 @@ if (process.env.AMO_STUDIO_GPU === "ignore-blocklist") app.commandLine.appendSwi
 // freezing every window, Focus on top of all others included. Screen readers and such tools then see no text in
 // Studio; AMO_STUDIO_A11Y=1 turns it back on.
 if (process.env.AMO_STUDIO_A11Y !== "1") app.commandLine.appendSwitch("disable-renderer-accessibility");
-const nativeFrame = process.env.AMO_STUDIO_NATIVE_FRAME === "1";
+const nativeFrame = process.env.AMO_STUDIO_NATIVE_FRAME === "1" || process.platform === "darwin";
 /** The main window's smallest size, and whether the window itself keeps it (the old way; see createMainWindow). */
 const MAIN_MIN = { width: 960, height: 600 };
 const windowMinSize = process.env.AMO_STUDIO_WINDOW_MIN === "1";
@@ -327,7 +328,8 @@ function createTray(): void {
   tray = new Tray(trayImage());
   tray.setToolTip("XPlatform");
   tray.on("click", showMain);
-  tray.on("right-click", () => void openTrayMenu());
+  if (process.platform === "win32") tray.on("right-click", () => void openTrayMenu());
+  else tray.setContextMenu(Menu.buildFromTemplate(trayItems()));
 }
 
 /**
@@ -405,7 +407,8 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
     const file = typeof face === "string" && /^(0\d-[a-z]+|icon)$/.test(face) ? join(here, "..", "assets", "mascot", `${face}.png`) : APP_ICON;
     const icon = existsSync(file) ? file : APP_ICON;
     if (testMode) (globalThis as { __amoAppIcon?: string }).__amoAppIcon = icon;
-    mainWindow.setIcon(icon);
+    if (process.platform === "darwin") app.dock?.setIcon(icon);
+    else mainWindow.setIcon(icon);
   });
   ipcMain.handle("amo:copy", (_event, text: unknown) => {
     if (typeof text !== "string") return;
@@ -472,7 +475,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
     if (!ok.length) return;
     // The page reports its own (zoomed) CSS pixels; the window's shape is in screen points.
     const z = focusWindow.webContents.getZoomFactor() || 1;
-    focusWindow.setShape(z === 1 ? ok : ok.map((r) => ({ x: Math.round(r.x * z), y: Math.round(r.y * z), width: Math.max(1, Math.round(r.width * z)), height: Math.max(1, Math.round(r.height * z)) })));
+    if (process.platform !== "darwin") focusWindow.setShape(z === 1 ? ok : ok.map((r) => ({ x: Math.round(r.x * z), y: Math.round(r.y * z), width: Math.max(1, Math.round(r.width * z)), height: Math.max(1, Math.round(r.height * z)) })));
     trace?.note("focus", "focus-shape", ok.map((r) => `${r.width}×${r.height}@${r.x},${r.y}`).join(" ") + (z === 1 ? "" : ` zoom=${z}`));
     if (testMode) (globalThis as { __amoFocusShape?: unknown }).__amoFocusShape = ok;
   });
@@ -579,7 +582,8 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       g.__amoPickDirectory.started.push(defaultPath ?? null);
       return g.__amoPickDirectory.answer;
     }
-    const options = { title: "选择工作区文件夹", properties: ["openDirectory" as const], ...(defaultPath ? { defaultPath } : {}) };
+    const properties: Electron.OpenDialogOptions["properties"] = process.platform === "darwin" ? ["openDirectory", "createDirectory"] : ["openDirectory"];
+    const options = { title: "选择工作区文件夹", properties, ...(defaultPath ? { defaultPath } : {}) };
     // Not modal to the main window: when an Explorer extension hangs the dialog, Studio stays usable (2026-10-25).
     const result = await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
@@ -653,8 +657,17 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       });
       if (prefs.focus(!testMode)) setFocusVisible(true);
       // The tray (2026-10-29). Tests make no icon: they reach its menu through these.
-      if (!testMode && !trayByPlatform) createTray();
-      else
+      if (!testMode && !trayByPlatform) {
+        try { createTray(); }
+        catch (err) {
+          tray?.destroy();
+          tray = null;
+          if (process.platform === "win32") throw err;
+          console.error("XPlatform tray unavailable:", err);
+        }
+      }
+      if (process.platform === "darwin") app.dock?.setIcon(APP_ICON);
+      if (testMode)
         Object.assign(globalThis, {
           __studioTray: () => trayItems().map((i) => ("label" in i ? i.label : "—")),
           __studioTrayClick: (label: string) => {
@@ -724,6 +737,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       app.exit(1);
     });
 
+  if (process.platform === "darwin") app.on("activate", showMain);
   app.on("window-all-closed", () => {
     trace?.mark("quit", "every window closed");
     app.quit();
@@ -827,7 +841,7 @@ function createMainWindow(conn: HostConnection): BrowserWindow {
   // × (the page's, Alt+F4) only hides the window (2026-10-29, the user): Studio and the Host stay, in the tray, and the
   // sessions go on. Quitting (完全退出, the platform's restart, Windows shutting down) closes it for real.
   win.on("close", (event) => {
-    if (appQuitting) return;
+    if (appQuitting || (!testMode && process.platform === "linux" && !tray)) return;
     event.preventDefault();
     win.hide();
     trace?.note("main", "hidden (×): Studio stays in the tray");

@@ -1,6 +1,7 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, execSync, type ExecSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { isExecutableFile, posixCliCandidates } from "@amo-studio/locate";
 
 // Which Codex binary the Host runs. On this machine a bare `codex` resolves differently per caller: Node's spawn
 // (no shell) finds the Codex desktop app's bundled codex.exe (0.144.x), while terminals run the npm package (0.161.x).
@@ -22,18 +23,22 @@ export function nodeRunner(scriptPath: string, source: CodexCommand["source"]): 
   return { command: process.execPath, prefixArgs: [scriptPath], env, source };
 }
 
-function npmGlobalRoot(): string | null {
+function npmGlobalRoot(env: NodeJS.ProcessEnv): string | null {
   try {
     // Fixed command string; npm is a .cmd shim on Windows, so it has to go through the shell.
-    return execSync("npm root -g", { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const opts: ExecSyncOptionsWithStringEncoding = { env, encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] };
+    return process.platform === "win32" ? execSync("npm root -g", opts).trim() : execFileSync("npm", ["root", "-g"], opts).trim();
   } catch {
     return null;
   }
 }
 
-/** The npm package's own platform binary, as its bin/codex.js would pick it (Windows x64 / arm64 only). */
-const PLATFORM_PACKAGE: Record<string, string> = { "win32-x64": "codex-win32-x64", "win32-arm64": "codex-win32-arm64" };
-const TARGET: Record<string, string> = { "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc" };
+/** The npm package's native binary, as bin/codex.js locates it. */
+const TARGET: Record<string, string> = {
+  "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc",
+  "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin",
+  "linux-x64": "x86_64-unknown-linux-musl", "linux-arm64": "aarch64-unknown-linux-musl",
+};
 
 /**
  * Runs the native codex.exe directly instead of through bin/codex.js: the script spawns the binary without hiding
@@ -41,13 +46,14 @@ const TARGET: Record<string, string> = { "win32-x64": "x86_64-pc-windows-msvc", 
  * script sets.
  */
 export function npmNativeCommand(root: string, key = `${process.platform}-${process.arch}`): CodexCommand | null {
-  const pkg = PLATFORM_PACKAGE[key];
   const triple = TARGET[key];
-  if (!pkg || !triple) return null;
+  if (!triple) return null;
+  const windows = key.startsWith("win32-");
+  const pkg = `codex-${key}`;
   const codexRoot = join(root, "@openai", "codex");
   for (const base of [join(root, "@openai", pkg), join(codexRoot, "node_modules", "@openai", pkg)]) {
-    const exe = join(base, "vendor", triple, "bin", "codex.exe");
-    if (existsSync(exe)) {
+    const exe = join(base, "vendor", triple, "bin", windows ? "codex.exe" : "codex");
+    if (windows || process.platform === "win32" ? existsSync(exe) : isExecutableFile(exe)) {
       return { command: exe, prefixArgs: [], env: { CODEX_MANAGED_PACKAGE_ROOT: existsSync(codexRoot) ? realpathSync(codexRoot) : codexRoot, CODEX_MANAGED_BY_NPM: "1" }, source: "npm-global" };
     }
   }
@@ -63,12 +69,17 @@ let cached: CodexCommand | undefined;
 export function resolveCodexCommand(env: NodeJS.ProcessEnv = process.env): CodexCommand {
   const explicit = env.AMO_STUDIO_CODEX;
   if (explicit) return explicit.endsWith(".js") ? nodeRunner(explicit, "env") : { command: explicit, prefixArgs: [], env: {}, source: "env" };
-  if (cached) return cached;
-  const root = npmGlobalRoot();
+  if (process.platform !== "win32") {
+    const exe = posixCliCandidates("codex", env)[0];
+    if (exe) return { command: exe, prefixArgs: [], env: {}, source: "path" };
+  }
+  if (env === process.env && cached) return cached;
+  const root = npmGlobalRoot(env);
   const script = root ? join(root, "@openai", "codex", "bin", "codex.js") : null;
   const native = root && script && existsSync(script) ? npmNativeCommand(root) : null;
-  cached = native ?? (script && existsSync(script) ? nodeRunner(script, "npm-global") : { command: "codex", prefixArgs: [], env: {}, source: "path" });
-  return cached;
+  const resolved = native ?? (script && existsSync(script) ? nodeRunner(script, "npm-global") : { command: "codex", prefixArgs: [], env: {}, source: "path" });
+  if (env === process.env && resolved.source !== "path") cached = resolved;
+  return resolved;
 }
 
 export function codexVersion(cmd: CodexCommand = resolveCodexCommand()): string {

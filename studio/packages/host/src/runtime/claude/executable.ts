@@ -55,22 +55,14 @@ function versionNow(path: string): string | null {
 const starts = (path: string) => versionNow(path) !== null;
 
 /**
- * The person's install: the first of @amo-studio/locate's candidates (`claude` on PATH, else where its installers put
- * it; AMO 平台's 环境 page tries the same ones) that starts.
- */
-function installed(env: NodeJS.ProcessEnv, works: (path: string) => boolean): string | null {
-  return claudeCodeCandidates(env).find((exe) => works(exe)) ?? null;
-}
-
-/**
  * AMO_STUDIO_CLAUDE (an exe, taken as it is; one that does not exist means none, as tests use it), the SDK's copy, then
  * the person's install that starts; null when there is none. `works` is for tests.
  */
-export function findClaudeCode(env: NodeJS.ProcessEnv = process.env, sdk: string | null = bundled(), works: (path: string) => boolean = starts): ClaudeCode | null {
+export function findClaudeCode(env: NodeJS.ProcessEnv = process.env, sdk: string | null = bundled(), works: (path: string) => boolean = starts, platform = process.platform): ClaudeCode | null {
   const explicit = env.AMO_STUDIO_CLAUDE;
   if (explicit) return existsSync(explicit) ? { path: explicit, source: "env" } : null;
   if (sdk) return { path: sdk, source: "bundled" };
-  const own = installed(env, works);
+  const own = claudeCodeCandidates(env, platform).find(works);
   return own ? { path: own, source: "installed" } : null;
 }
 

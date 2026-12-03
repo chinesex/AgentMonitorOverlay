@@ -173,7 +173,7 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
               </button>
             )}
           </div>
-          <span className="settings-hint">Key 存在 Windows 凭据管理器里，只在启动 DSH 时交给它。</span>
+          <span className="settings-hint">Key 保存在系统凭据服务中。</span>
         </>
       )}
       <div className="settings-row" role="group" aria-label="DSH 来源">

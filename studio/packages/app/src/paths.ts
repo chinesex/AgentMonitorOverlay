@@ -18,12 +18,14 @@ export interface DataDirInput {
   platformDataDir?: string | null;
   /** The portable build's folder (the exe's); null in development. */
   portableDir: string | null;
+  /** Packaged macOS/Linux data directory outside the app bundle. */
+  installedDataDir?: string | null;
   studioRoot: string;
 }
 
 export interface DataDirChoice {
   dataDir: string;
-  source: "env" | "platform" | "config" | "portable-default" | "dev";
+  source: "env" | "platform" | "config" | "portable-default" | "installed" | "dev";
   /** Portable build only: where the choice is (or would be) saved. */
   configPath: string | null;
   /** Portable build without a saved choice: the first-run setup should ask. */
@@ -49,6 +51,7 @@ export function resolveDataDir(input: DataDirInput): DataDirChoice {
   const fromEnv = input.env.AMO_STUDIO_DATA_DIR;
   if (fromEnv) return { dataDir: resolve(fromEnv), source: "env", configPath, firstRun: false };
   if (input.platformDataDir) return { dataDir: resolve(input.platformDataDir), source: "platform", configPath, firstRun: false };
+  if (input.installedDataDir) return { dataDir: resolve(input.installedDataDir), source: "installed", configPath: null, firstRun: false };
   if (!input.portableDir) return { dataDir: join(input.studioRoot, ".data"), source: "dev", configPath: null, firstRun: false };
   const saved = readPortableConfig(configPath!);
   if (saved) return { dataDir: isAbsolute(saved.dataDir) ? saved.dataDir : resolve(input.portableDir, saved.dataDir), source: "config", configPath, firstRun: false };

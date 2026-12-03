@@ -51,7 +51,7 @@ export function setupBotFlight(options: BotFlightOptions): BotFlightControl {
 
   const applyShape = () => {
     if (!win || win.isDestroyed() || !shape.length) return;
-    win.setShape(shape);
+    if (process.platform !== "darwin") win.setShape(shape);
     if (options.testMode) (globalThis as { __amoBotShape?: unknown }).__amoBotShape = shape;
   };
 

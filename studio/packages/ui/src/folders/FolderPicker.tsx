@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { FolderListing, FolderResult } from "../host/client.js";
 import { readStored, writeStored } from "../lib/stored.js";
 
-// 选择文件夹 (2026-10-25): Studio's own folder picker, in place of the system dialog, which loads every Explorer
+// 选择文件夹 (2026-10-25): Studio's own Windows folder picker, in place of the system dialog, which loads every Explorer
 // extension and once hung for good on a disconnected NAS drive — with Studio's window, which it was modal to. Only
 // this machine's own disks; a folder can be made or renamed here. No way back to the system dialog: it hung again
 // after the overlay was excluded (2026-10-25), so its button was taken out.
@@ -20,7 +20,7 @@ const parentOf = (path: string) => {
 
 /**
  * A folder chosen by the person, or null. Starts at `start` (设置 → 默认路径) when given, else beside the folder
- * chosen last. Outside Electron's main window (no `folders` calls) it is the system dialog as before.
+ * chosen last on Windows. macOS and Linux use the system dialog.
  */
 export function pickDirectory(start?: string | null): Promise<string | null> {
   const amo = window.amo;

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { removeTempDir } from "@amo-studio/testkit";
 import { acceptDataDir, platformDataDir, readPortableConfig, removeStudioRunning, resolveDataDir, studioRunningFile, writePortableConfig, writeStudioRunning } from "./paths.js";
@@ -13,9 +13,19 @@ afterEach(() => {
 const portable = () => (root = mkdtempSync(join(tmpdir(), "amo-studio-test-paths-")));
 
 describe("resolveDataDir", () => {
+  it("uses the installed data directory outside the app bundle when no portable choice applies", () => {
+    const installed = resolve("xplatform-data");
+    expect(resolveDataDir({ env: {}, portableDir: null, installedDataDir: installed, studioRoot: "/bundle/resources/app" })).toEqual({
+      dataDir: installed, source: "installed", configPath: null, firstRun: false,
+    });
+    expect(resolveDataDir({ env: { AMO_STUDIO_DATA_DIR: "." }, portableDir: null, installedDataDir: installed, studioRoot: "/bundle/resources/app" }).dataDir).toBe(resolve("."));
+  });
+
   it("uses studio/.data in development and the env var when set", () => {
-    expect(resolveDataDir({ env: {}, portableDir: null, studioRoot: "D:\\studio" })).toEqual({ dataDir: join("D:\\studio", ".data"), source: "dev", configPath: null, firstRun: false });
-    expect(resolveDataDir({ env: { AMO_STUDIO_DATA_DIR: "D:\\elsewhere" }, portableDir: null, studioRoot: "D:\\studio" })).toMatchObject({ dataDir: "D:\\elsewhere", source: "env", firstRun: false });
+    const studioRoot = portable();
+    const elsewhere = join(studioRoot, "elsewhere");
+    expect(resolveDataDir({ env: {}, portableDir: null, studioRoot })).toEqual({ dataDir: join(studioRoot, ".data"), source: "dev", configPath: null, firstRun: false });
+    expect(resolveDataDir({ env: { AMO_STUDIO_DATA_DIR: elsewhere }, portableDir: null, studioRoot })).toMatchObject({ dataDir: elsewhere, source: "env", firstRun: false });
   });
 
   it("in the portable build, defaults to data/ next to the exe and asks on first run", () => {
@@ -30,13 +40,14 @@ describe("resolveDataDir", () => {
     mkdirSync(app, { recursive: true });
     mkdirSync(home, { recursive: true });
     const env = { AMO_HOME: home };
-    writeFileSync(join(home, "platform.json"), JSON.stringify({ studioDataDir: "D:\\AMO\\studio-data" }));
+    const platformData = join(dir, "managed-data");
+    writeFileSync(join(home, "platform.json"), JSON.stringify({ studioDataDir: platformData }));
     writeFileSync(join(app, "package.json"), JSON.stringify({ amoBuild: { mode: "portable" } }));
     expect(platformDataDir(app, env)).toBeNull();
     writeFileSync(join(app, "package.json"), JSON.stringify({ amoBuild: { mode: "platform", runtime: "44.7.0" } }));
-    expect(platformDataDir(app, env)).toBe("D:\\AMO\\studio-data");
-    expect(resolveDataDir({ env, portableDir: dir, studioRoot: "x", platformDataDir: platformDataDir(app, env) })).toEqual({ dataDir: "D:\\AMO\\studio-data", source: "platform", configPath: join(dir, "amo-studio.json"), firstRun: false });
-    expect(resolveDataDir({ env: { ...env, AMO_STUDIO_DATA_DIR: "D:\\given" }, portableDir: dir, studioRoot: "x", platformDataDir: "D:\\AMO\\studio-data" }).source).toBe("env");
+    expect(platformDataDir(app, env)).toBe(platformData);
+    expect(resolveDataDir({ env, portableDir: dir, studioRoot: "x", platformDataDir: platformDataDir(app, env) })).toEqual({ dataDir: platformData, source: "platform", configPath: join(dir, "amo-studio.json"), firstRun: false });
+    expect(resolveDataDir({ env: { ...env, AMO_STUDIO_DATA_DIR: join(dir, "given") }, portableDir: dir, studioRoot: "x", platformDataDir: platformData }).source).toBe("env");
     writeFileSync(join(home, "platform.json"), JSON.stringify({ studioDataDir: null }));
     expect(platformDataDir(app, env)).toBeNull();
   });
@@ -45,8 +56,9 @@ describe("resolveDataDir", () => {
     const dir = portable();
     writePortableConfig(join(dir, "amo-studio.json"), { dataDir: "my-data" });
     expect(resolveDataDir({ env: {}, portableDir: dir, studioRoot: "x" })).toMatchObject({ dataDir: join(dir, "my-data"), source: "config", firstRun: false });
-    writePortableConfig(join(dir, "amo-studio.json"), { dataDir: "D:\\AMO\\data" });
-    expect(resolveDataDir({ env: {}, portableDir: dir, studioRoot: "x" }).dataDir).toBe("D:\\AMO\\data");
+    const absolute = join(dir, "absolute-data");
+    writePortableConfig(join(dir, "amo-studio.json"), { dataDir: absolute });
+    expect(resolveDataDir({ env: {}, portableDir: dir, studioRoot: "x" }).dataDir).toBe(absolute);
   });
 
   it("treats a broken config as no choice", () => {

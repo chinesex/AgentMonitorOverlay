@@ -28,7 +28,7 @@ import {
 import { newId } from "../../store/store.js";
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
-import type { CredentialStore } from "../../runtime/credentials.js";
+import { SystemCredentialError, type CredentialStore } from "../../runtime/credentials.js";
 import type { McpDraft, McpLaunch } from "../../runtime/mcp-launch.js";
 import { readGameProjectSettings } from "../projects/game-project.js";
 import { APPSFLYER_URL, APPSFLYER_REPORT_TOOL, appsFlyerFailure, appsFlyerRead, appsFlyerSpec } from "./appsflyer.js";
@@ -49,10 +49,10 @@ const projectStatusKey = (id: Id) => `mcp:status:server:${id}`;
 /** How long after a change the running sessions get it (see changed()). */
 const REFRESH_DELAY_MS = 300;
 
-/** Studio's server as kept: its secrets (env and header values) are in the credential store, unless it has none. */
+/** Studio's server as kept: its env and header values live in the credential store. */
 interface StoredServer extends Omit<StudioMcpServer, "spec"> {
   spec: McpServerSpec;
-  /** Where the secrets went when the credential store could not take them (not Windows): kept here. */
+  /** Legacy records from before the platform credential stores. Moving a saved spec to the system store clears this. */
   secrets?: { env?: Record<string, string>; headers?: Record<string, string> };
 }
 
@@ -604,6 +604,7 @@ export class McpFeature extends Feature {
   /** The stored secrets of a server. */
   private secretsOf(s: StoredServer): { env?: Record<string, string>; headers?: Record<string, string> } {
     if (s.secrets) return s.secrets;
+    if (!s.spec.env && !s.spec.headers) return {};
     const raw = this.options.credentials?.read(secretId(s.id));
     return readJson<{ env?: Record<string, string>; headers?: Record<string, string> }>(raw ?? undefined) ?? {};
   }
@@ -623,14 +624,11 @@ export class McpFeature extends Feature {
     const store = this.secretStore();
     const has = Object.values(env ?? {}).some(Boolean) || Object.values(headers ?? {}).some(Boolean);
     try {
-      if (has && server.workspaceId && !store) throw new Error("missing credential store");
+      if (has && !store) throw new SystemCredentialError("此 Host 未启用系统凭据服务，密钥未保存");
       if (has) store?.write(secretId(server.id), JSON.stringify(secrets));
       else if (before && (Object.values(before.env ?? {}).some(Boolean) || Object.values(before.headers ?? {}).some(Boolean))) store?.remove(secretId(server.id));
-      if (has && !store) server.secrets = secrets;
-    } catch {
-      if (server.workspaceId) throw new HostError("runtime_error", "系统凭据管理器不可用，项目密钥未保存");
-      // No credential store here (not Windows): kept with the server in the data folder, as Claude Code keeps its own.
-      if (has) server.secrets = secrets;
+    } catch (error) {
+      throw new HostError("runtime_error", error instanceof SystemCredentialError ? error.message : "系统凭据服务不可用，密钥未保存");
     }
   }
 

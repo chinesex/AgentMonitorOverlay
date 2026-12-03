@@ -335,7 +335,7 @@ test("@ 开子会话… on the new-task page: the setup goes with the first sent
 });
 
 test("设置 → 默认路径: 选择文件夹 starts there when adding a project (2026-10-17, in place of 默认项目)", async () => {
-  studio = await launchStudio();
+  studio = await launchStudio({ mockModel: false });
   const { page } = studio;
   const root = studio.workspace("projects");
   const game = studio.workspace("game");
@@ -346,13 +346,27 @@ test("设置 → 默认路径: 选择文件夹 starts there when adding a projec
   await expect(dialog.getByRole("radiogroup", { name: "默认项目" })).toHaveCount(0);
   const field = dialog.getByRole("textbox", { name: "默认路径" });
   await expect(field).toHaveValue("");
+  await expect(field).toHaveAttribute("placeholder", process.platform === "win32" ? "例如 G:\\PROJECT" : "例如 /path/to/Projects");
   await field.fill(root);
   await dialog.getByRole("region", { name: "默认路径" }).getByRole("button", { name: "保存" }).click();
-  await screenshot(studio.app, "stage-16", "S16-A-default-folder", page);
+  if (process.platform === "win32") await screenshot(studio.app, "stage-16", "S16-A-default-folder", page);
   await page.keyboard.press("Escape");
 
-  // Adding a project: Studio's own picker (2026-10-25) starts at the default path; a folder made and one renamed
-  // there; the folder picked becomes the project.
+  if (process.platform !== "win32") {
+    // The OS chooser answers through the same main-process IPC; test mode supplies the selection without stealing focus.
+    await studio.app.evaluate((_electron, answer) => {
+      Object.assign(globalThis, { __amoPickDirectory: { started: [], answer } });
+    }, game);
+    await page.getByRole("button", { name: "+ 添加项目" }).click();
+    await expect(page.getByRole("textbox", { name: "项目路径" })).toHaveAttribute("placeholder", "/path/to/MyGame");
+    await page.getByRole("button", { name: "选择文件夹…" }).click();
+    await expect.poll(async () => (await studio!.api<StateSnapshot>("GET", "/api/state")).workspaces.some((w) => w.path === game)).toBe(true);
+    expect(await studio.app.evaluate(() => Reflect.get(globalThis, "__amoPickDirectory").started)).toEqual([root]);
+    await expect(page.getByRole("dialog", { name: "选择文件夹" })).toHaveCount(0);
+    return;
+  }
+
+  // The custom Windows picker starts at the default path; a folder made and one renamed there; the folder picked becomes the project.
   mkdirSync(join(root, "old"));
   await page.getByRole("button", { name: "+ 添加项目" }).click();
   await page.getByRole("button", { name: "选择文件夹…" }).click();

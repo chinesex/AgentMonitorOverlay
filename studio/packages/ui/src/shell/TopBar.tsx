@@ -166,7 +166,7 @@ export function TopBar({
           <path d="M8 2.25a5.75 5.75 0 0 1 0 11.5Z" fill="currentColor" stroke="none" />
         </svg>
       </button>
-      <WindowControls closeTitle="关闭窗口（Studio 留在托盘里，会话继续；完全退出在托盘图标的右键菜单里）" />
+      {!(window.amo && /Macintosh/.test(navigator.userAgent)) && <WindowControls closeTitle="关闭窗口（Studio 留在托盘里，会话继续；完全退出在托盘图标的右键菜单里）" />}
     </header>
   );
 }

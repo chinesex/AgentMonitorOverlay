@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
+import { claudeOnPath } from "@amo-studio/locate";
 import type { Id } from "@amo-studio/protocol";
 import type { RuntimeCore } from "../runtime.js";
 import { tail } from "../items.js";
@@ -67,9 +68,19 @@ export const handoffKey = (sessionId: Id) => `claude-handoff-seen:${sessionId}`;
 /** The Claude Code executable that ships with the SDK (same version as the SDK's own processes). */
 export function bundledClaudeExe(): string {
   const require = createRequire(import.meta.url);
-  return join(dirname(require.resolve("@anthropic-ai/claude-agent-sdk-win32-x64/package.json")), "claude.exe");
+  const target = `${process.platform}-${process.arch}`;
+  const entry = (pkg: string) => require.resolve(`@anthropic-ai/claude-agent-sdk-${pkg}/package.json`);
+  let manifest: string;
+  try {
+    manifest = entry(target);
+  } catch (err) {
+    if (process.platform !== "linux") throw err;
+    manifest = entry(`${target}-musl`);
+  }
+  return join(dirname(manifest), process.platform === "win32" ? "claude.exe" : "claude");
 }
 
 // The person's own `claude` on PATH, and the PATH lookup: in @amo-studio/locate since 2026-10-28 (AMO 平台's 环境 page
 // looks in the same places), under the names the Host has always used.
-export { claudeOnPath as installedClaudeExe, firstOnPath } from "@amo-studio/locate";
+export const installedClaudeExe = (env = process.env) => claudeOnPath(env, process.platform);
+export { firstOnPath } from "@amo-studio/locate";

@@ -242,7 +242,7 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
                 <span className="settings-heading">公共目录</span>
                 <span className="settings-hint">没有指定项目的任务、调度 agent，以及没选项目的专题会话都在这个文件夹里运行。默认是数据目录下的 common 文件夹。</span>
                 <div className="settings-row">
-                  <input className="field" value={dir} onChange={(e) => setDir(e.target.value)} placeholder="例如 D:\AMO\common" aria-label="公共目录" />
+                  <input className="field" value={dir} onChange={(e) => setDir(e.target.value)} placeholder={window.amo?.folders ? "例如 D:\\AMO\\common" : "例如 /path/to/common"} aria-label="公共目录" />
                   {window.amo?.pickDirectory && (
                     <button type="button" className="btn-ghost small" onClick={() => void pick()} disabled={busy}>
                       选择…
@@ -300,7 +300,7 @@ function DefaultFolderSection() {
       <span className="settings-heading">默认路径</span>
       <span className="settings-hint">添加项目时点「选择文件夹」，从这个文件夹开始选（比如放所有工程的目录）。不填就从系统默认的位置开始。只存在这台电脑上。</span>
       <div className="settings-row">
-        <input className="field" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save(path)} placeholder="例如 G:\PROJECT" aria-label="默认路径" />
+        <input className="field" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save(path)} placeholder={window.amo?.folders ? "例如 G:\\PROJECT" : "例如 /path/to/Projects"} aria-label="默认路径" />
         {window.amo?.pickDirectory && (
           <button type="button" className="btn-ghost small" onClick={() => void browse()}>
             选择…

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { terminalCommand, type TerminalLaunch } from "../../terminal/launcher.js";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { createSdkMcpServer, forkSession, getSessionInfo, getSessionMessages, query, renameSession, tool, type HookCallbackMatcher, type HookEvent, type SDKMessage, type SDKUserMessage, type SlashCommand as SdkSlashCommand } from "@anthropic-ai/claude-agent-sdk";
@@ -694,7 +695,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
    * Hands the session to a terminal: closes Studio's own process for it, remembers how far the transcript went, and
    * marks the session read-only. Returns what the terminal should run; the key is only in `env`.
    */
-  async handoff(sessionId: Id): Promise<{ command: string; cwd: string; env: Record<string, string> }> {
+  async handoff(sessionId: Id): Promise<Pick<TerminalLaunch, "argv" | "command" | "cwd" | "env">> {
     const session = this.writable(sessionId);
     if (this.live.get(sessionId)?.running) throw Object.assign(new Error("回复还在生成，等这一轮结束或先打断，再交给终端"), { code: "conflict" });
     const exe = requireClaudeCode();
@@ -708,8 +709,8 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     this.store.setKv(handoffKey(sessionId), String(seen));
     this.updateSession(sessionId, { writer: "terminal-handoff" });
     // The Claude Code the sessions run on, so the transcript format matches; never the "auto" permission mode.
-    const resume = hasTranscript(ref, home) ? `--resume ${ref}` : `--session-id ${ref}`;
-    return { command: `& '${exe.replace(/'/g, "''")}' ${resume} --permission-mode default`, cwd: workspace.path, env };
+    const argv = [exe, hasTranscript(ref, home) ? "--resume" : "--session-id", ref, "--permission-mode", "default"] as const;
+    return { command: terminalCommand(argv), argv, cwd: workspace.path, env };
   }
 
   /** Takes a handed-off session back and imports what the terminal added to the transcript. */

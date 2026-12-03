@@ -6,7 +6,7 @@ import { MCP_SECRET_MASK, type ModelProfile } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { CodexRuntime } from "../../runtime/codex/codex-runtime.js";
 import { FakeServers } from "../../runtime/codex/fake-servers.test-support.js";
-import { StaticCredentialReader } from "../../runtime/credentials.js";
+import { StaticCredentialReader, SystemCredentialError } from "../../runtime/credentials.js";
 import { codexServerSpec } from "../../runtime/profiles.js";
 import { HostService } from "../../service.js";
 import { Store } from "../../store/store.js";
@@ -101,6 +101,17 @@ describe("MCP 设置", () => {
     service.mcp.remove(s.id);
     expect(secrets[`mcp-${s.id}`]).toBeUndefined();
     expect(service.mcp.state().servers).toEqual([]);
+  });
+
+  it("leaves the MCP configuration unchanged when the system credential store cannot save a secret", () => {
+    const unavailable = new HostService(store, new CodexRuntime({ store, servers, profiles: PROFILES }), PROFILES, {
+      credentials: { read: () => null, write: () => { throw new SystemCredentialError("请解锁系统钥匙串"); }, remove: () => undefined },
+    });
+    const draft = unavailable.mcp.create({ name: "analysis", spec: { type: "http", url: "https://example.test/mcp", headers: { Authorization: "" } } });
+    const before = store.getKv("mcp:servers")?.value;
+    expect(() => unavailable.mcp.update(draft.id, { spec: { ...draft.spec, headers: { Authorization: "front-end-token" } } })).toThrow("请解锁系统钥匙串");
+    expect(store.getKv("mcp:servers")?.value).toBe(before);
+    expect(unavailable.mcp.state().servers.find((s) => s.id === draft.id)?.spec.headers).toEqual({ Authorization: "" });
   });
 
   it("resolves global → project → session, and the task's next session inherits", async () => {

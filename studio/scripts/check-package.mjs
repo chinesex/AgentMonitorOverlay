@@ -18,7 +18,7 @@ const BUILTIN = new Set(builtinModules);
 const SPECIFIERS = [
   /\b(?:import|export)\b[^"'`;()]*?\bfrom\s*["']([^"'\n]+)["']/g,
   /\bimport\s*["']([^"'\n]+)["']/g,
-  /\bimport\(\s*["']([^"'\n]+)["']\s*\)/g,
+  /(?<!\.)\bimport\(\s*["']([^"'\n]+)["']\s*\)/g, // Native bridges such as ObjC.import are ordinary method calls.
   /\brequire\(\s*["']([^"'\n]+)["']\s*\)/g,
 ];
 const isFile = (p) => existsSync(p) && statSync(p).isFile();

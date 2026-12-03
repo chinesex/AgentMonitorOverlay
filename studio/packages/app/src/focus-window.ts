@@ -65,7 +65,7 @@ export function createFocusWindow({ url, preload, testMode, scale, saved, base, 
   });
   win.setAlwaysOnTop(true, "floating");
   // Until the page reports its parts: only a strip at the bottom, where the panel's head will be.
-  win.setShape([{ x: 10, y: size.height - 60 * scale, width: size.width - 20 * scale, height: 50 * scale }].map(roundRect));
+  if (process.platform !== "darwin") win.setShape([{ x: 10, y: size.height - 60 * scale, width: size.width - 20 * scale, height: 50 * scale }].map(roundRect));
   const origin = new URL(url).origin;
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, target) => {

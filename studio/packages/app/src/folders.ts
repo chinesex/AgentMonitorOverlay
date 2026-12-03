@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, stat } from "node:fs/promises";
 import { win32 } from "node:path";
 import { ipcMain } from "electron";
 
-// Studio's own folder picker (2026-10-25, in place of the system dialog): the system dialog loads every Explorer
+// Studio's Windows folder picker (2026-10-25, in place of the system dialog): the system dialog loads every Explorer
 // extension and blocked for good — with the main window, which it is modal to — on a disconnected NAS drive that
 // TortoiseGit's overlay asked about. This side lists, makes and renames folders for the page, only on this
 // machine's own disks (no network drive or UNC path is ever touched), and gives up on any call that takes too long.
@@ -135,6 +135,7 @@ async function result<T>(what: string, work: () => Promise<T>): Promise<FolderRe
 
 /** The page's amo:folders-* calls. The disk list is read once and again when the page asks to refresh it. */
 export function installFolderIpc(): void {
+  if (process.platform !== "win32") return;
   let drives: Promise<string[]> | null = null;
   const known = (refresh = false) => (drives && !refresh ? drives : (drives = readLocalDrives()));
   const str = (v: unknown) => (typeof v === "string" ? v : "");

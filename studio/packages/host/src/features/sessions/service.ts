@@ -3,6 +3,8 @@ import { experimentalEnabled, inTurn, isCommon, type ModelOption, type Subsessio
 import type { SendMode, SendOptions } from "../../runtime/runtime.js";
 import type { TerminalHandle } from "../../terminal/launcher.js";
 import { HostError, isRemoteCopy, optionValue, boundedText, TERMINAL_TOKEN_ENV } from "../../core/shared.js";
+import { resolveCodexCommand } from "../../runtime/codex/command.js";
+import { terminalCommand } from "../../terminal/launcher.js";
 import { Feature } from "../../core/feature.js";
 import { roleUpdate } from "../../core/role.js";
 import { tracksHint } from "../../core/tracks.js";
@@ -332,14 +334,17 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     if (s.archivedAt) throw new HostError("read_only", "archived sessions cannot be opened in a terminal");
     if (s.runtime === "claude") return this.handToTerminal(s, launch);
     const info = await this.wrap(() => this.runtime.attachInfo(sessionId));
-    const command = `codex --remote ${info.url} --remote-auth-token-env ${TERMINAL_TOKEN_ENV} resume ${info.threadId}`;
+    const args = ["--remote", info.url, "--remote-auth-token-env", TERMINAL_TOKEN_ENV, "resume", info.threadId];
+    const command = terminalCommand(["codex", ...args]);
     if (launch) {
       if (!this.options.launcher) throw new HostError("bad_request", "no terminal launcher configured");
       const ws = this.store.getWorkspace(s.workspaceId);
-      this.options.launcher.launch({
+      const codex = process.platform === "win32" ? null : resolveCodexCommand();
+      await this.options.launcher.launch({
         command,
+        argv: codex ? [codex.command, ...codex.prefixArgs, ...args] : ["codex", ...args],
         cwd: ws?.path ?? process.cwd(),
-        env: { [TERMINAL_TOKEN_ENV]: info.token },
+        env: { ...codex?.env, [TERMINAL_TOKEN_ENV]: info.token },
         title: `AMO Studio · ${s.title || "会话"}`,
       });
       this.runtime.setWriter(sessionId, "terminal-shared");
@@ -361,7 +366,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     let handle: TerminalHandle | undefined;
     try {
       // The complete environment: nothing Claude-related from the Host's own environment leaks into the terminal.
-      handle = launcher.launch({ command: plan.command, cwd: plan.cwd, env: plan.env, envMode: "replace", track: true, title: `AMO Studio · ${s.title || "Claude 会话"}` });
+      handle = await launcher.launch({ ...plan, envMode: "replace", track: true, title: `AMO Studio · ${s.title || "Claude 会话"}` });
     } catch (err) {
       await this.reclaim(s.id).catch(() => undefined);
       throw err;

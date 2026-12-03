@@ -423,7 +423,7 @@ export class ChannelRegistry {
     const token = input.accessToken !== undefined ? secret(input.accessToken, "令牌") : undefined;
     if (key === undefined && token === undefined) return;
     const store = this.writable();
-    if (!store) throw new ChannelError("read_only", "这台电脑上不能保存 Key（没有 Windows 凭据管理器）");
+    if (!store) throw new ChannelError("read_only", "此 Host 未启用系统凭据服务，无法保存密钥");
     if (key !== undefined) {
       if (key) {
         store.write(keyId(c.id), key);

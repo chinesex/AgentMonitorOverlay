@@ -48,7 +48,7 @@ export interface BalanceConfig {
   unit?: string;
 }
 
-/** A channel as 设置 shows it. The key and the New API token stay in the Windows Credential Manager. */
+/** A channel as 设置 shows it. The key and the New API token stay in the system credential store. */
 export interface ModelChannel {
   /** Also the id of its model profile. */
   id: Id;

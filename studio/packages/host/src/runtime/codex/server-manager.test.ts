@@ -26,7 +26,7 @@ mkdirSync(join(root, "codex-home"), { recursive: true });
 let mock: MockModelServer;
 const managers: CodexServerManager[] = [];
 
-function manager(dataDir = join(root, "data")) {
+function manager(dataDir = join(root, "data"), codexCommand = CODEX) {
   const m = new CodexServerManager({
     dataDir,
     profiles: [PROFILE],
@@ -35,7 +35,7 @@ function manager(dataDir = join(root, "data")) {
     env: { CODEX_HOME: join(root, "codex-home") },
     providers: { "amo-mock": mockCodexProvider(mock.baseUrl) },
     portRange: [47940, 47949],
-    codexCommand: CODEX,
+    codexCommand,
     backoffMs: { first: 200, max: 1000 },
   });
   managers.push(m);
@@ -73,6 +73,11 @@ describe("CodexServerManager", () => {
   let first: CodexServerManager;
   let handle: CodexServerHandle;
   let threadId: string;
+
+  it("reports a missing Codex executable without crashing the Host", async () => {
+    const missing = manager(join(root, "missing-data"), { command: join(root, "missing-codex"), prefixArgs: [], env: {}, source: "env" });
+    await expect(missing.ensure(PROFILE.id)).rejects.toMatchObject({ code: "bad_request", message: expect.stringContaining("没有找到 Codex") });
+  });
 
   it("starts a server for a profile and reuses it", async () => {
     first = manager();

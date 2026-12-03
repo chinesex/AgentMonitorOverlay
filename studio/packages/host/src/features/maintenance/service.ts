@@ -5,9 +5,10 @@ import type { MaintenanceCli, MaintenanceInfo, MaintenanceTerminalResult, Studio
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import { git } from "../gitreview/git.js";
-import { codexOnPath } from "@amo-studio/locate";
+import { codexOnPath, posixCliCandidates } from "@amo-studio/locate";
 import { installedClaudeExe } from "../../runtime/claude/transcripts.js";
 import { findClaudeCode } from "../../runtime/claude/executable.js";
+import { terminalCommand } from "../../terminal/launcher.js";
 
 // src/ and dist/ sit at the same depth: studio/packages/host/{src,dist}/features/maintenance.
 const STUDIO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
@@ -53,9 +54,10 @@ export class MaintenanceFeature extends Feature {
     if (!launcher) throw new HostError("bad_request", "no terminal launcher configured");
     const exe = cli === "codex" ? codexExe() : claudeExe();
     if (!exe) throw new HostError("bad_request", NOT_FOUND[cli]);
-    const command = `& '${exe.replace(/'/g, "''")}'`;
+    const argv = [exe] as const;
+    const command = terminalCommand(argv);
     const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !NOT_PASSED_ON.test(k))) as Record<string, string>;
-    launcher.launch({ command, cwd, env, envMode: "replace", title: `AMO Studio 维护 · ${CLI_NAME[cli]}` });
+    await launcher.launch({ command, argv, cwd, env, envMode: "replace", title: `AMO Studio 维护 · ${CLI_NAME[cli]}` });
     return { cli, command, cwd };
   }
 
@@ -76,7 +78,7 @@ const NOT_FOUND: Record<MaintenanceCli, string> = {
 
 /** The person's own `codex`, the first on PATH, as their terminal finds it (not the copy the Codex desktop app bundles). */
 function codexExe(): string | null {
-  return codexOnPath();
+  return process.platform === "win32" ? codexOnPath() : (posixCliCandidates("codex")[0] ?? null);
 }
 
 /** The person's own `claude` (it updates itself), else the one the sessions run on (the SDK's copy in a checkout). */

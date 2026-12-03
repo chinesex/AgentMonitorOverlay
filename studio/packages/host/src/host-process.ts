@@ -21,14 +21,14 @@ import { shellHelpEnv } from "./runtime/agent-env.js";
 import { recordRole, roleCard, roleCardFor } from "./features/guide/role.js";
 import { McpIdentities } from "./mcp/identity.js";
 import { CodexServerManager } from "./runtime/codex/server-manager.js";
-import { WindowsCredentialReader, type CredentialReader } from "./runtime/credentials.js";
+import { createSystemCredentialStore, WindowsCredentialReader, type CredentialReader } from "./runtime/credentials.js";
 import { BUILTIN_BALANCES, BUILTIN_PROFILES, CODEX_PROVIDERS, type CodexProviderDef } from "./runtime/profiles.js";
 import { ChannelRegistry } from "./runtime/channels.js";
 import { HostService } from "./service.js";
 import type { RemoteOptions } from "./features/remote/service.js";
 import type { TeamLinkOptions } from "./core/teamlink.js";
 import { Store } from "./store/store.js";
-import { WindowsTerminalLauncher, type TerminalLauncher } from "./terminal/launcher.js";
+import { DesktopTerminalLauncher, type TerminalLauncher } from "./terminal/launcher.js";
 
 // The resident Host: one per data dir, guarded by a lock file. It writes host.json (url, port, pid) so the Electron
 // shell can find it, and keeps its API token in host-token (read by the shell, never logged).
@@ -198,7 +198,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     const pruning = setInterval(() => pruneStore.pruneEvents(EVENTS_KEPT), 60 * 60_000);
     pruning.unref();
     // One reader for everything, so a token saved in 设置 is what the next Claude session reads.
-    const credentials = options.credentials ?? new WindowsCredentialReader();
+    const credentials = options.credentials ?? createSystemCredentialStore();
     // All saved keys in one run that does not hold up the event loop, before anything reads one.
     if (credentials instanceof WindowsCredentialReader) await credentials.preload();
     // The built-in profiles plus the person's own channels (设置 → 模型). The list and the provider tables are changed
@@ -310,7 +310,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     const runtime = new RuntimeRouter(store, profiles, { codex, claude, dsh });
     const liveStore = store;
     const service = new HostService(store, runtime, profiles, {
-      launcher: options.launcher ?? new WindowsTerminalLauncher(),
+      launcher: options.launcher ?? new DesktopTerminalLauncher(),
       credentials,
       localClaudeHome,
       claudeConfigFile: options.claudeConfigFile ?? personClaudeConfig(localClaudeHome, !!options.localClaudeHome || !!(options.claudeBaseEnv ?? process.env).CLAUDE_CONFIG_DIR?.trim()),

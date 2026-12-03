@@ -145,6 +145,21 @@
       "next": ["studio/plans/done/stage-16.md"]
     },
     {
+      "id": "ui.folderPicker",
+      "label": "添加项目和选择文件夹",
+      "aliases": ["选择文件夹", "默认路径", "项目路径", "FolderPicker", "pickDirectory"],
+      "category": "ui",
+      "purpose": "添加项目时从「设置 → 项目与目录 → 默认路径」开始选择。Windows 用 Studio 的选择器浏览本机硬盘，避免 Explorer 扩展阻塞。macOS 和 Linux 使用系统文件夹选择器。",
+      "anchors": [
+        { "label": "选择器入口", "path": "studio/packages/ui/src/folders/FolderPicker.tsx", "anchor": "export function pickDirectory" },
+        { "label": "Windows 文件夹操作", "path": "studio/packages/app/src/folders.ts", "anchor": "export function installFolderIpc" },
+        { "label": "系统文件夹对话框", "path": "studio/packages/app/src/main.ts", "anchor": "ipcMain.handle(\"amo:pick-directory\"" },
+        { "label": "默认路径与添加项目的端到端测试", "path": "studio/e2e/studio/newtask.spec.ts", "anchor": "选择文件夹 starts there" }
+      ],
+      "related": ["studio.tasks", "studio.settingsMisc"],
+      "next": ["studio/packages/app/src/preload.cts"]
+    },
+    {
       "id": "studio.topics",
       "label": "专题、主控、传话和拆任务",
       "aliases": ["topic", "专题", "主控", "lead", "topic_doc", "专题文档", "task_plan_propose", "TaskPlansFeature", "TopicDocsFeature"],

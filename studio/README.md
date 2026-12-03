@@ -5,7 +5,11 @@
 - 愿景与架构：[../docs/next-gen-vision-architecture-2026-10.md](../docs/next-gen-vision-architecture-2026-10.md)；实际实现：[design/architecture.md](design/architecture.md)
 - 已确认的交互：[design/interaction-notes.md](design/interaction-notes.md)
 
-## 安装与首次启动（Portable）
+## 安装与首次启动
+
+GitHub Releases 面向 Windows、macOS 和 Linux，各提供 x64 与 ARM64。系统要求、启动方式和数据目录见[下载说明](../README.md#下载)。
+
+### Windows 便携打包
 
 发布时有三个下载，都是解压即用，不需要安装（开发者用 `npm run package:portable` 生成在 `studio/release/`，`npm run smoke:portable` 把三个都解压跑一遍）：
 

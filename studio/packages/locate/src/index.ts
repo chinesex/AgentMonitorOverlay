@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 // @amo-studio/locate: where AMO looks for the programs it runs on — Claude Code, the DeepSeek Harness desktop app, Codex,
 // git. File checks, nothing started (but for the registry lookup of the DSH app, dshRegisteredDirs). Moved out of the Host (2026-10-28) so AMO 平台's 环境 page looks in exactly the
@@ -20,6 +20,23 @@ export function firstOnPath(names: readonly string[], env: Env = process.env): s
     }
   }
   return null;
+}
+
+/** An executable file on Unix. PATH can contain a stale shim, a directory or a file without its execute bit. */
+export function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** GUI launches on macOS and Linux may omit directories added by the user's shell. */
+export function posixCliCandidates(name: string, env: Env = process.env): string[] {
+  const home = env.HOME || homedir();
+  const dirs = [...(env.PATH ?? "").split(":"), join(home, ".local", "bin"), join(home, ".npm-global", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+  return [...new Set(dirs.filter(Boolean).map((dir) => resolve(dir, name)))].filter(isExecutableFile);
 }
 
 /** The first version-looking part of a program's `--version` ("2.1.309 (Claude Code)" → "2.1.309"), or null. */
@@ -44,8 +61,8 @@ export function olderVersion(a: string, b: string): boolean {
  * The person's own Claude Code, the first `claude` on PATH (native install `claude.exe`, or npm's `claude.cmd`), for
  * 设置 → 维护: it updates itself and may be newer than the SDK's. Null when there is none.
  */
-export function claudeOnPath(env: Env = process.env): string | null {
-  return firstOnPath(["claude.exe", "claude.cmd"], env);
+export function claudeOnPath(env: Env = process.env, platform: NodeJS.Platform = "win32"): string | null {
+  return platform === "win32" ? firstOnPath(["claude.exe", "claude.cmd"], env) : (posixCliCandidates("claude", env)[0] ?? null);
 }
 
 /**
@@ -54,7 +71,8 @@ export function claudeOnPath(env: Env = process.env): string | null {
  * npm's `claude.cmd` cannot be started without a shell; the native exe it wraps stands in for it. The first that starts
  * and says its version is the one (a broken install on PATH must not hide a good one).
  */
-export function claudeCodeCandidates(env: Env = process.env): string[] {
+export function claudeCodeCandidates(env: Env = process.env, platform: NodeJS.Platform = "win32"): string[] {
+  if (platform !== "win32") return posixCliCandidates("claude", env);
   const home = env.USERPROFILE ?? homedir();
   const npm = env.APPDATA ? join(env.APPDATA, "npm") : null;
   const found: string[] = [];

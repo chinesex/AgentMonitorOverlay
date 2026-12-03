@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect as tcpConnect, createServer } from "node:net";
 import { join } from "node:path";
@@ -212,7 +212,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
       // Keep the address when we can: attached TUIs reconnect to it. A killed server's socket can take a moment to be
       // released (seen under load), so wait briefly for it before moving to another port.
       if (!entry.port || !(await portFreeWithin(entry.port, attempt === 1 ? PORT_RELEASE_WAIT_MS : 0))) entry.port = await this.pickPort(entry.profileId);
-      this.spawnServer(entry);
+      await this.spawnServer(entry);
       this.persist();
       try {
         return await this.waitReady(entry);
@@ -225,7 +225,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
     }
   }
 
-  private spawnServer(entry: Entry): void {
+  private async spawnServer(entry: Entry): Promise<void> {
     const profile = this.options.profiles.find((p) => p.id === entry.profileId)!;
     const spec = codexServerSpec(profile, this.options.profiles, this.options.credentials, { providers: this.options.providers, mcp: this.options.mcp?.() ?? null, extraMcp: this.extraMcp() });
     const cmd = this.options.codexCommand ?? resolveCodexCommand();
@@ -259,6 +259,16 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
       this.emit("down", { profileId: entry.profileId, reason: `exited with code ${code}: ${entry.stderr.slice(-300)}` });
       this.scheduleRestart(entry);
     });
+    try {
+      await once(child, "spawn");
+    } catch (err) {
+      entry.child = null;
+      entry.pid = null;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        throw Object.assign(new Error("没有找到 Codex 或它的工作目录。请检查安装路径，或设置 AMO_STUDIO_CODEX。"), { code: "bad_request" });
+      }
+      throw err;
+    }
   }
 
   private async waitReady(entry: Entry): Promise<CodexServerHandle> {

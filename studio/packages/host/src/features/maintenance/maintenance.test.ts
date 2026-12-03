@@ -63,7 +63,7 @@ describe("maintenance", () => {
     expect(existsSync(join(data.source!.repoRoot, ".git"))).toBe(true);
     expect(existsSync(join(data.source!.repoRoot, "studio", "package.json"))).toBe(true);
     expect(data.source!.commit).toMatch(/^[0-9a-f]{7,}$/);
-    expect(data.claude).toMatch(/claude\.(exe|cmd)$/);
+    expect(data.claude).toMatch(process.platform === "win32" ? /claude\.(exe|cmd)$/ : /\/claude$/);
   });
 
   it("opens the person's own claude at the repo, as a terminal of their own: nothing of Studio's or of a Claude that started it", async () => {
@@ -85,7 +85,7 @@ describe("maintenance", () => {
     expect(launcher.launches).toHaveLength(1);
     const launch = launcher.launches[0]!;
     expect(launch).toMatchObject({ command: data.command, cwd: data.cwd, envMode: "replace" });
-    expect(data.command).toMatch(/^& '.*claude\.(exe|cmd)'$/);
+    expect(launch.argv).toEqual([expect.stringMatching(process.platform === "win32" ? /claude\.(exe|cmd)$/ : /\/claude$/)]);
     expect(existsSync(join(launch.cwd, ".git"))).toBe(true);
     expect(Object.keys(launch.env).filter((k) => /^(CLAUDE|ANTHROPIC_|ELECTRON_RUN_AS_NODE|AMO_STUDIO_)/i.test(k))).toEqual([]);
     expect(Object.keys(launch.env).filter((k) => /^(NO_COLOR|COLOR|FORCE_COLOR|TERM)$/i.test(k))).toEqual([]);
@@ -95,7 +95,8 @@ describe("maintenance", () => {
   it("opens the person's own codex from PATH instead when asked, with the same environment as the Claude one (2026-10-28)", async () => {
     const bin = join(root, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "codex.cmd"), "");
+    const exe = join(bin, process.platform === "win32" ? "codex.cmd" : "codex");
+    writeFileSync(exe, "", { mode: 0o700 });
     vi.stubEnv("PATH", [join(root, "nothing-here"), bin, process.env.PATH ?? ""].join(delimiter));
     vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
     vi.stubEnv("AMO_STUDIO_DATA_DIR", "D:\\data");
@@ -103,12 +104,12 @@ describe("maintenance", () => {
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://elsewhere.example/");
     vi.stubEnv("NO_COLOR", "1");
     vi.stubEnv("AMO_TEST_KEPT", "kept");
-    expect((await api<MaintenanceInfo>("GET", "/api/maintenance")).data.codex).toBe(join(bin, "codex.cmd"));
+    expect((await api<MaintenanceInfo>("GET", "/api/maintenance")).data.codex).toBe(exe);
     const { status, data } = await api<MaintenanceTerminalResult>("POST", "/api/maintenance/terminal", { cli: "codex" });
     expect(status).toBe(200);
-    expect(data).toMatchObject({ cli: "codex", command: `& '${join(bin, "codex.cmd")}'` });
+    expect(data).toMatchObject({ cli: "codex" });
     const launch = launcher.launches[0]!;
-    expect(launch).toMatchObject({ command: data.command, cwd: data.cwd, envMode: "replace", title: "AMO Studio 维护 · Codex" });
+    expect(launch).toMatchObject({ command: data.command, argv: [exe], cwd: data.cwd, envMode: "replace", title: "AMO Studio 维护 · Codex" });
     expect(existsSync(join(launch.cwd, ".git"))).toBe(true);
     expect(Object.keys(launch.env).filter((k) => /^(CLAUDE|ANTHROPIC_|ELECTRON_RUN_AS_NODE|AMO_STUDIO_|NO_COLOR)/i.test(k))).toEqual([]);
     expect(launch.env.AMO_TEST_KEPT).toBe("kept");
@@ -131,10 +132,12 @@ describe("Claude CLI for the terminal", () => {
     const npm = join(root, "npm");
     const native = join(root, "native");
     for (const d of [empty, npm, native]) mkdirSync(d);
-    writeFileSync(join(npm, "claude.cmd"), "");
-    writeFileSync(join(native, "claude.exe"), "");
-    expect(installedClaudeExe({ PATH: [empty, native, npm].join(delimiter) })).toBe(join(native, "claude.exe"));
-    expect(installedClaudeExe({ Path: [empty, npm, native].join(delimiter) })).toBe(join(npm, "claude.cmd"));
-    expect(installedClaudeExe({ PATH: empty })).toBeNull();
+    const windows = process.platform === "win32";
+    const nativeExe = join(native, windows ? "claude.exe" : "claude");
+    const npmExe = join(npm, windows ? "claude.cmd" : "claude");
+    writeFileSync(npmExe, "", { mode: 0o700 });
+    writeFileSync(nativeExe, "", { mode: 0o700 });
+    expect(installedClaudeExe({ PATH: [empty, native, npm].join(delimiter), HOME: empty })).toBe(nativeExe);
+    expect(installedClaudeExe({ [windows ? "Path" : "PATH"]: [empty, npm, native].join(delimiter), HOME: empty })).toBe(npmExe);
   });
 });

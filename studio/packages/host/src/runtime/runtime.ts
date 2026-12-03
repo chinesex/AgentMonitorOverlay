@@ -4,6 +4,7 @@ import { parseRemoteProfileId } from "@amo-studio/protocol";
 import { newId, type HostEventInput, type SessionItemInput, type Store } from "../store/store.js";
 import { withDelivery } from "./items.js";
 import { profileGone } from "./profiles.js";
+import type { TerminalLaunch } from "../terminal/launcher.js";
 
 /** 分支 (2026-11-10, 精确到每轮 and the dialog): what the new session is; everything left out is as before. */
 export interface ForkSpec {
@@ -91,7 +92,7 @@ export interface SessionRuntimeApi {
   attachInfo(sessionId: Id): Promise<{ url: string; token: string; threadId: string }>;
   setWriter(sessionId: Id, writer: Session["writer"]): Session;
   /** Claude only: hand the session to `claude --resume` in a terminal (Studio read-only meanwhile). */
-  handoff?(sessionId: Id): Promise<{ command: string; cwd: string; env: Record<string, string> }>;
+  handoff?(sessionId: Id): Promise<Pick<TerminalLaunch, "argv" | "command" | "cwd" | "env">>;
   /** Claude only: take a handed-off session back, importing what the terminal added. */
   reclaim?(sessionId: Id): Promise<Session>;
   /** The runtime's own `/` commands and skills for the session (stage 12, S12-E); Studio's are added by the Host. */

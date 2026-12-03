@@ -30,7 +30,8 @@ export async function setupChecks(testMode: boolean): Promise<SetupChecks> {
   const claude = found
     ? { ok: true, detail: version ? `版本 ${version}` : found.path }
     : { ok: false, detail: "没有找到（PowerShell 里运行 irm https://claude.ai/install.ps1 | iex 安装）：Claude 订阅、GLM 和 Claude 方案的渠道要用它" };
-  const reader = new host.WindowsCredentialReader();
+  const reader = host.createSystemCredentialStore();
+  if (reader instanceof host.WindowsCredentialReader) await reader.preload();
   const seen = new Set<string>();
   const credentials: SetupChecks["credentials"] = [];
   // The Claude subscription signs in with the person's own Claude Code by default (设置 → 模型), not a saved token.

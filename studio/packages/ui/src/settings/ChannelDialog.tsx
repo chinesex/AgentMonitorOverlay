@@ -370,7 +370,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
           {error}
         </span>
       )}
-      <span className="settings-hint">Key 和令牌只存进 Windows 凭据管理器；Studio 启动会话时放进它的环境变量，不写任何文件。</span>
+      <span className="settings-hint">Key 和令牌保存在系统凭据服务中。Studio 在查询渠道或启动会话时按需使用。</span>
       <div className="settings-row end">
         <button type="button" className="btn-ghost small" onClick={onClose}>
           取消

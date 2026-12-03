@@ -5,7 +5,7 @@ import { ChoiceChips, EntryLine, useMcpChanges } from "../mcp/shared.js";
 import { ServerForm } from "../mcp/ServerForm.js";
 
 // 设置 → MCP (2026-11-04, plans/done/mcp.md): the MCP servers sessions get besides Studio's own amo. Studio's list (pasted
-// JSON, secrets kept in the Windows credential store), the person's own Claude Code servers, and whether each is on by
+// JSON, secrets kept in the system credential store), the person's own Claude Code servers, and whether each is on by
 // default; projects and sessions can still turn one on or off (编辑项目, the composer's MCP button).
 
 export function McpPage({ link }: { link: HostLink }) {
@@ -67,7 +67,7 @@ export function McpPage({ link }: { link: HostLink }) {
             </button>
           )}
         </div>
-        <span className="settings-hint">三种模型都能用。也可以直接在会话里跟 AI 说「帮我接入 xxx MCP」，它会把配置发给你确认后加进来。密钥存在 Windows 凭据管理器里，AI 看不到。</span>
+        <span className="settings-hint">三种模型都能用。也可以直接在会话里跟 AI 说「帮我接入 xxx MCP」，它会把配置发给你确认后加进来。密钥保存在系统凭据服务中，界面显示遮盖值。</span>
         {editing === "new" && <ServerForm link={link} onDone={() => (setEditing(null), reload())} />}
         <div className="mcp-list">
           {state.servers.length === 0 && editing !== "new" && <span className="settings-hint">还没有。</span>}

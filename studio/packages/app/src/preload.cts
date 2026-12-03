@@ -8,13 +8,15 @@ type Passage = { itemId: string; start: number; end: number; quote: string };
 electron.contextBridge.exposeInMainWorld("amo", {
   host: (): Promise<{ url: string; token: string } | null> => electron.ipcRenderer.invoke("amo:host"),
   pickDirectory: (start?: string | null): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-directory", start ?? undefined),
-  /** Studio's own folder picker (2026-10-25): this machine's disks only; each call answers { ok, value } or { ok, error }. */
-  folders: {
-    drives: (refresh?: boolean): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-drives", refresh === true),
-    list: (path: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-list", path),
-    create: (parent: string, name: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-create", parent, name),
-    rename: (path: string, name: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-rename", path, name),
-  },
+  // The custom picker avoids Explorer extensions on Windows. On macOS and Linux the renderer uses pickDirectory.
+  ...(process.platform === "win32" ? {
+    folders: {
+      drives: (refresh?: boolean): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-drives", refresh === true),
+      list: (path: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-list", path),
+      create: (parent: string, name: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-create", parent, name),
+      rename: (path: string, name: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-rename", path, name),
+    },
+  } : {}),
   openExternal: (url: string): Promise<void> => electron.ipcRenderer.invoke("amo:open-external", url),
   /** 「AMO 娘」 (2026-10-26): the workbench window's icon shows one of her faces (its file name), or the app's (null). */
   setAppIcon: (face: string | null): void => electron.ipcRenderer.send("amo:app-icon", face),

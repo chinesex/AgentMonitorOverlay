@@ -32,18 +32,13 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { TOOLS, studio, toolVersion } from "./amo-tools.mjs";
 import { checkPackage } from "./check-package.mjs";
 
-const args = process.argv.slice(2);
-const platformMode = args.includes("--platform");
-const outRoot = resolve(studio, args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--only") ?? (platformMode ? join("release", "platform") : "release"));
-const zip = args.includes("--zip");
-const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
-if (platformMode && zip) throw new Error("--platform 打的是给平台发布的文件夹，不打 zip；portable zip 用 npm run package:portable");
-/** The Electron the folders are built from (the manifest's `runtime`). */
-const RUNTIME = JSON.parse(readFileSync(join(studio, "node_modules", "electron", "package.json"), "utf8")).version;
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
+/** The installed Electron version, also the supported version for release runtime downloads. */
+export const electronVersion = () => readJson(join(studio, "node_modules", "electron", "package.json")).version;
 
 /** The program each package runs as (launch.js), when it is one. */
 const MAINS = { studio: "packages/app/dist/main.js", reviewer: "packages/reviewer/dist/main.js", notes: "packages/notes/dist/main.js", platform: "packages/platform/dist/main.js", relay: "packages/relay-app/dist/main.js" };
@@ -234,25 +229,12 @@ function removeEmptyDirs(dir) {
 /** Files under `p` (what the platform's manifest lists one by one). */
 const fileCount = (p) => readdirSync(p, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
 
-function build(id) {
+/** Assemble the same Studio program and dependency tree for all Electron resources directories. */
+export function assembleApplication(id, app, { mode, runtime, forcePackaged = false }) {
   const spec = { ...TOOLS[id], ...BUILDS[id] };
   const version = toolVersion(id);
-  const started = Date.now();
-  const target = join(outRoot, spec.name);
-  const resources = join(target, "resources");
-  const app = join(resources, "app");
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(outRoot, { recursive: true });
 
-  // 1. Electron runtime, renamed; its default app is dropped so resources/app is what runs.
-  cpSync(join(studio, "node_modules", "electron", "dist"), target, { recursive: true });
-  renameSync(join(target, "electron.exe"), join(target, `${spec.name}.exe`));
-  rmSync(join(resources, "default_app.asar"), { force: true });
-  // Chromium UI strings: the programs' own UI is Chinese; keep Chinese and English (saves about 45 MB).
-  const KEEP_LOCALES = new Set(["en-US.pak", "zh-CN.pak", "zh-TW.pak"]);
-  for (const name of readdirSync(join(target, "locales"))) if (!KEEP_LOCALES.has(name)) rmSync(join(target, "locales", name));
-
-  // 2. The program's own packages (only what runs: package.json, dist, assets), each in one place (2026-11-03, plans/done/
+  // The program's own packages (only what runs: package.json, dist, assets), each in one place (2026-11-03, plans/done/
   //    package-slim.md: until then the ones imported by name were copied twice). In development npm links
   //    node_modules/@amo-studio/<name> to packages/<name>; here a package reached by path stays in packages/, one only
   //    imported by name goes to node_modules/@amo-studio/, and one that is both (host, reviewer) gets in node_modules only
@@ -264,19 +246,20 @@ function build(id) {
     const byPath = BY_PATH.has(name);
     const byName = spec.packages.some((other) => other !== name && ownDeps(other).includes(`@amo-studio/${name}`));
     const dest = byPath || !byName ? join(app, "packages", name) : join(app, "node_modules", "@amo-studio", name);
-    cpSync(join(from, "dist"), join(dest, "dist"), { recursive: true, filter: (p) => shipped(p) && !/\.test\.js$/.test(p) && !(platformMode && spec.platformSkip?.test(p)) });
+    cpSync(join(from, "dist"), join(dest, "dist"), { recursive: true, filter: (p) => shipped(p) && !/\.test\.js$/.test(p) && !(mode === "platform" && spec.platformSkip?.test(p)) });
     if (name !== "ui") cpSync(join(from, "package.json"), join(dest, "package.json"));
     // Window, tray and exe icons (each tool's own since 2026-10-28, scripts/make-icons.mjs); the Codex model catalogue (host).
     if (existsSync(join(from, "assets"))) cpSync(join(from, "assets"), join(dest, "assets"), { recursive: true });
     if (byPath && byName) forwardPackage(name, from, app);
   }
 
-  // 3. The launcher: this exe's own program, or the one --amo-app= names (only programs that are in this download).
+  // The launcher: this exe's own program, or the one --amo-app= names (only programs that are in this download).
   const mains = Object.fromEntries(spec.programs.map((p) => [p, MAINS[p]]));
   writeFileSync(
     join(app, "launch.js"),
     [
       "// Written by scripts/package-portable.mjs: which program this exe runs — its own, or the one --amo-app=<id> names.",
+      ...(forcePackaged ? ['process.env.ELECTRON_FORCE_IS_PACKAGED = "1";'] : []),
       `const MAINS = ${JSON.stringify(mains)};`,
       'const asked = process.argv.find((a) => a.startsWith("--amo-app="))?.slice("--amo-app=".length);',
       `await import(\`./\${MAINS[asked] ?? MAINS[${JSON.stringify(id)}]}\`);`,
@@ -286,29 +269,10 @@ function build(id) {
   for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
     cpSync(join(studio, "..", notice), join(app, notice));
   }
-  const amoBuild = { mode: platformMode ? "platform" : "portable", runtime: RUNTIME };
+  const amoBuild = { mode, runtime };
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: spec.zip.toLowerCase(), productName: spec.name, version, type: "module", main: "launch.js", amoBuild }, null, 2));
 
-  // 4. Portable: the exe's own icon and version info (Explorer, taskbar pin), with rcedit from devDependencies.
-  //    Platform: the exe stays Electron's own, the same file in every tool. Windows and trays set their own icons; the
-  //    platform makes no shortcuts (the user, 2026-10-29: tools it installed start from it), so no .ico goes along.
-  if (!platformMode) {
-    const icon = spec.icon(target);
-    execFileSync(join(studio, "node_modules", "rcedit", "bin", "rcedit-x64.exe"), [
-      join(target, `${spec.name}.exe`),
-      "--set-icon", icon,
-      "--set-version-string", "ProductName", spec.name,
-      "--set-version-string", "FileDescription", spec.description,
-      "--set-version-string", "CompanyName", id === "studio" ? spec.name : "AMO",
-      "--set-version-string", "OriginalFilename", `${spec.name}.exe`,
-      "--set-file-version", version,
-      "--set-product-version", version,
-    ]);
-    if (icon.startsWith(target)) rmSync(icon);
-  }
-  writeFileSync(join(target, "使用说明.txt"), [...((platformMode && spec.platformReadme) || spec.readme), "", `版本 ${version}`, ""].join("\r\n"), "utf8");
-
-  // 5. Production dependencies of the packages, with their dependency closure, copied from the installed tree. A package
+  // Production dependencies of the packages, with their dependency closure, copied from the installed tree. A package
   //    is copied with any nested node_modules npm put inside it, less what does not run (shipped, 2026-11-03).
   const copied = new Set();
   function copyDep(name, fromDir) {
@@ -329,21 +293,72 @@ function build(id) {
     for (const dep of Object.keys(pkg.dependencies ?? {})) copyDep(dep, join(studio, "packages", name));
   }
   removeEmptyDirs(app);
+  return [...copied].sort();
+}
+
+/** Chromium UI strings: the programs' own UI is Chinese; keep Chinese and English. */
+export function trimChromiumLocales(folder) {
+  const keep = new Set(["en-US.pak", "zh-CN.pak", "zh-TW.pak"]);
+  for (const name of readdirSync(folder)) if (!keep.has(name)) rmSync(join(folder, name));
+}
+
+/** Portable Windows customizes Explorer's icon and exe metadata using the x64 dev tool. */
+export function editWindowsResources(id, target) {
+  const spec = { ...TOOLS[id], ...BUILDS[id] };
+  const version = toolVersion(id);
+  const icon = spec.icon(target);
+  execFileSync(join(studio, "node_modules", "rcedit", "bin", "rcedit-x64.exe"), [
+    join(target, `${spec.name}.exe`),
+    "--set-icon", icon,
+    "--set-version-string", "ProductName", spec.name,
+    "--set-version-string", "FileDescription", spec.description,
+    "--set-version-string", "CompanyName", id === "studio" ? spec.name : "AMO",
+    "--set-version-string", "OriginalFilename", `${spec.name}.exe`,
+    "--set-file-version", version,
+    "--set-product-version", version,
+  ]);
+  if (icon.startsWith(target)) rmSync(icon);
+}
+
+export function assertPackageImports(target, name) {
+  const { unexpected } = checkPackage(target);
+  if (unexpected.length) throw new Error(`${name}：这些 import 在打好的文件夹里找不到（scripts/check-package.mjs）：\n  ${unexpected.join("\n  ")}`);
+}
+
+function buildPortable(id, { outRoot, platformMode, zip, runtime }) {
+  const spec = { ...TOOLS[id], ...BUILDS[id] };
+  const version = toolVersion(id);
+  const started = Date.now();
+  const target = join(outRoot, spec.name);
+  const resources = join(target, "resources");
+  const app = join(resources, "app");
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(outRoot, { recursive: true });
+
+  cpSync(join(studio, "node_modules", "electron", "dist"), target, { recursive: true });
+  renameSync(join(target, "electron.exe"), join(target, `${spec.name}.exe`));
+  rmSync(join(resources, "default_app.asar"), { force: true });
+  trimChromiumLocales(join(target, "locales"));
+
+  const mode = platformMode ? "platform" : "portable";
+  const dependencies = assembleApplication(id, app, { mode, runtime });
+  // Platform keeps the executable byte-for-byte identical to Electron so tools can share the file.
+  if (!platformMode) editWindowsResources(id, target);
+  writeFileSync(join(target, "使用说明.txt"), [...((platformMode && spec.platformReadme) || spec.readme), "", `版本 ${version}`, ""].join("\r\n"), "utf8");
 
   const result = {
     program: spec.name,
     target,
     version,
-    mode: amoBuild.mode,
-    runtime: RUNTIME,
+    mode,
+    runtime,
     seconds: Math.round((Date.now() - started) / 1000),
-    dependencies: [...copied].sort(),
+    dependencies,
     size: { total: mb(size(target)), electron: mb(size(target) - size(app)), app: mb(size(app)) },
     files: { total: fileCount(target), app: fileCount(app) },
   };
   // 6. Every import written out in the folder finds its file (scripts/check-package.mjs), before anything is zipped.
-  const { unexpected } = checkPackage(target);
-  if (unexpected.length) throw new Error(`${spec.name}：这些 import 在打好的文件夹里找不到（scripts/check-package.mjs）：\n  ${unexpected.join("\n  ")}`);
+  assertPackageImports(target, spec.name);
   if (zip) {
     // Windows' own bsdtar writes zip archives (-a picks the format from the extension); nothing to install.
     const archive = join(outRoot, `${spec.zip}-${version}-portable.zip`);
@@ -356,8 +371,17 @@ function build(id) {
   console.log(JSON.stringify(result, null, 2));
 }
 
-// Platform mode: every tool the platform installs, AMO 中转 included (2026-10-28). Portable: the relay client's zip comes
-// from scripts/relay-release.mjs --shell (it lands in the service's downloads/), not with the others.
-const ids = only ?? Object.keys(BUILDS).filter((p) => (platformMode ? TOOLS[p].platform : p !== "relay"));
-for (const id of ids) if (!TOOLS[id] || !BUILDS[id]) throw new Error(`unknown program ${id}: ${Object.keys(BUILDS).join(", ")}`);
-for (const id of ids) build(id);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const platformMode = args.includes("--platform");
+  const outRoot = resolve(studio, args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--only") ?? (platformMode ? join("release", "platform") : "release"));
+  const zip = args.includes("--zip");
+  const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
+  if (platformMode && zip) throw new Error("--platform 打的是给平台发布的文件夹，不打 zip；portable zip 用 npm run package:portable");
+
+  // The platform also distributes Relay. The separate portable Relay download is built by relay-release.mjs.
+  const ids = only ?? Object.keys(BUILDS).filter((p) => (platformMode ? TOOLS[p].platform : p !== "relay"));
+  for (const id of ids) if (!TOOLS[id] || !BUILDS[id]) throw new Error(`unknown program ${id}: ${Object.keys(BUILDS).join(", ")}`);
+  const runtime = electronVersion();
+  for (const id of ids) buildPortable(id, { outRoot, platformMode, zip, runtime });
+}

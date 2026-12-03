@@ -1,14 +1,18 @@
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "@amo-studio/testkit";
-import { folderName, listFolders, localPath, makeFolder, renameFolder } from "./folders.js";
+import { folderName, installFolderIpc, listFolders, localPath, makeFolder, renameFolder } from "./folders.js";
+
+const channels = vi.hoisted(() => new Set<string>());
+vi.mock("electron", () => ({ ipcMain: { handle: (channel: string) => channels.add(channel) } }));
 
 let root: string | undefined;
 afterEach(() => {
   if (root) removeTempDir(root);
   root = undefined;
+  channels.clear();
 });
 const temp = () => (root = mkdtempSync(join(tmpdir(), "amo-studio-test-folders-")));
 const driveOf = (path: string) => `${path.slice(0, 2).toUpperCase()}\\`;
@@ -30,7 +34,14 @@ describe("folderName", () => {
   });
 });
 
-describe("listing, making and renaming", () => {
+it("registers the custom folder commands on Windows only", () => {
+  installFolderIpc();
+  expect([...channels]).toEqual(process.platform === "win32" ? [
+    "amo:folders-drives", "amo:folders-list", "amo:folders-create", "amo:folders-rename",
+  ] : []);
+});
+
+describe.skipIf(process.platform !== "win32")("listing, making and renaming on Windows", () => {
   it("lists folders only, as Explorer shows them: Latin first, numbers in order, Chinese by pinyin", async () => {
     const dir = temp();
     for (const n of ["b10", "游戏", "b2", "a", "工具"]) mkdirSync(join(dir, n));

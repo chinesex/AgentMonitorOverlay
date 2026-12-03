@@ -79,8 +79,11 @@ export function installNotesLink(o: NotesLinkOptions): void {
     // The portable exe runs the program it is asked for (its launcher); in development Electron runs packages/notes.
     // Studio started by AMO 平台: its 便签 leaves the tray to the platform's menu too (2026-10-29).
     const args = [app.isPackaged ? "--amo-app=notes" : appDir, ...(hidden ? ["--hidden"] : []), ...(process.argv.includes("--amo-tray=platform") ? ["--amo-tray=platform"] : [])];
-    if (o.testMode) {
-      child = spawn(process.execPath, args, { env, stdio: "ignore", windowsHide: true });
+    if (o.testMode || process.platform !== "win32") {
+      const linuxFlags = process.platform === "linux" ? process.argv.filter((arg) => arg === "--disable-setuid-sandbox") : [];
+      child = spawn(process.execPath, [...linuxFlags, ...args], { env, stdio: "ignore", windowsHide: true, detached: !o.testMode });
+      child.on("error", (err) => o.log(`便签启动失败：${err.message}`));
+      if (!o.testMode) child.unref();
     } else {
       // Through `start`, so it is not Studio's child: ending Studio (even its whole process tree) leaves it running.
       const quote = (s: string) => `"${s}"`;
