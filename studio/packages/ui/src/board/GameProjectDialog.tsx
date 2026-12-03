@@ -4,8 +4,8 @@ import type { HostLink } from "../host/client.js";
 import { Modal } from "../lib/Modal.js";
 import { GameProjectContent, type GameProjectSection } from "./GameProjectContent.js";
 
-export function GameProjectDialog({ link, workspace, onClose }: { link: HostLink; workspace: Workspace; onClose(): void }) {
-  const [section, setSection] = useState<GameProjectSection>("build");
+export function GameProjectDialog({ link, workspace, initialSection = "build", onClose }: { link: HostLink; workspace: Workspace; initialSection?: GameProjectSection; onClose(): void }) {
+  const [section, setSection] = useState<GameProjectSection>(initialSection);
   const [busy, setBusy] = useState(false);
   return (
     <Modal portal backdropClassName="confirm-backdrop game-project-backdrop" className="confirm-modal game-project" labelledBy="game-project-title" testId="game-project" onClose={onClose} busy={busy}>

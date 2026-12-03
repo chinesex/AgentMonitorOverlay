@@ -3,10 +3,9 @@ import { AMO_CHANNEL_KEYS, BALANCE_TEMPLATES, CHANNEL_KIND_LABEL, DSH_IMAGE_MODE
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { balanceText } from "../lib/balance.js";
 import { Modal } from "../lib/Modal.js";
+import { CredentialLink } from "./CredentialsSection.js";
 
-// 设置 → 模型 → 添加渠道 / 编辑: a third-party Claude (Anthropic-compatible, run by Claude Code) or Codex (Responses API,
-// run by Codex) endpoint — its name, address, key and model — and how to ask its site for the balance (CC Switch's
-// templates), with a 测试 that asks once without saving.
+// 设置 → 模型 → 添加渠道 / 编辑: the endpoint, credentials and model choices for Claude Code, Codex or DSH.
 
 const PLACEHOLDER: Record<ChannelKind, string> = {
   claude: "https://example.com/api/anthropic（Claude Code 的 ANTHROPIC_BASE_URL）",
@@ -25,6 +24,7 @@ type Draft = {
   images: Record<string, boolean>;
   smallModel: string;
   claudeAuth: "bearer" | "x-api-key";
+  transport: NonNullable<ModelChannel["transport"]> | null;
   key: string;
   keyFrom: string | null;
   template: BalanceTemplate | "none";
@@ -38,6 +38,20 @@ type Draft = {
   unit: string;
 };
 
+type ChannelPreset = Pick<Draft, "kind" | "label" | "baseUrl"> & Partial<Pick<Draft, "transport" | "claudeAuth">> & {
+  id: string;
+  hint: string;
+  docs: string;
+};
+
+const CHANNEL_PRESETS: readonly ChannelPreset[] = [
+  { id: "openai", label: "OpenAI", kind: "codex", baseUrl: "https://api.openai.com/v1", hint: "通过 Codex 调用 OpenAI Responses API。填写 OpenAI API Key。", docs: "https://developers.openai.com/api/docs/quickstart" },
+  { id: "anthropic", label: "Anthropic", kind: "claude", baseUrl: "https://api.anthropic.com", claudeAuth: "x-api-key", hint: "通过 Claude Code 调用 Anthropic Messages API。填写 Anthropic Console 签发的 API Key。", docs: "https://platform.claude.com/docs/en/get-api-key" },
+  { id: "openrouter", label: "OpenRouter", kind: "dsh", baseUrl: "https://openrouter.ai/api/v1", transport: "openai-completions", hint: "填写 OpenRouter API Key，再从网址读取模型。", docs: "https://openrouter.ai/developers" },
+  { id: "siliconflow", label: "SiliconFlow", kind: "dsh", baseUrl: "https://api.siliconflow.cn/v1", transport: "openai-completions", hint: "填写硅基流动中国站的 API Key，再从网址读取模型。", docs: "https://docs.siliconflow.cn/docs/userguide/quickstart" },
+  { id: "xdpool", label: "XD Pool", kind: "dsh", baseUrl: "http://127.0.0.1:8326/v1", transport: "openai-completions", hint: "在 XD Pool 中开启网关，粘贴网关页面签发的 API Key。网关地址不同时可在下方修改。", docs: "https://github.com/XDTrees/dsh-xdpool" },
+];
+
 function draftOf(c: ModelChannel | null, kind: ChannelKind): Draft {
   const b = c?.balance;
   return {
@@ -49,6 +63,7 @@ function draftOf(c: ModelChannel | null, kind: ChannelKind): Draft {
     images: {},
     smallModel: c?.smallModel ?? "",
     claudeAuth: c?.claudeAuth ?? "bearer",
+    transport: c?.transport ?? null,
     key: "",
     keyFrom: c?.keyFrom ?? null,
     template: b?.template ?? "none",
@@ -63,17 +78,19 @@ function draftOf(c: ModelChannel | null, kind: ChannelKind): Draft {
   };
 }
 
-/** The model names typed for a DSH channel: one per line (commas and spaces also split). */
-export function modelLines(text: string): string[] {
-  return [...new Set(text.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean))];
+/** Chat Completions IDs stay verbatim, including commas. Older DeepSeek channels accept comma- and space-separated lists. */
+export function modelLines(text: string, chatCompletions = false): string[] {
+  return [...new Set(text.split(chatCompletions ? /\r\n?|\n/ : /[\s,，]+/).map((s) => s.trim()).filter(Boolean))];
 }
 
 /**
  * Whether a DSH channel's model name takes pictures in the dialog: what the person set here, else what the channel
  * says for a name it already had, else whether DSH's own catalog says so (a deepseek-flash just typed in is lit).
  */
-export function imageChecked(name: string, images: Record<string, boolean>, channel: ModelChannel | null): boolean {
-  return images[name] ?? (channel?.models?.includes(name) ? (channel.imageModels ?? []).includes(name) : DSH_IMAGE_MODEL_NAMES.includes(name));
+export function imageChecked(name: string, images: Record<string, boolean>, channel: ModelChannel | null, chatCompletions = false): boolean {
+  if (Object.hasOwn(images, name)) return images[name]!;
+  if (channel?.models?.includes(name)) return (channel.imageModels ?? []).includes(name);
+  return !chatCompletions && DSH_IMAGE_MODEL_NAMES.includes(name);
 }
 
 function balanceOf(d: Draft): BalanceConfig | null {
@@ -91,18 +108,34 @@ function balanceOf(d: Draft): BalanceConfig | null {
   return out;
 }
 
-export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved }: { link: HostLink; channel: ModelChannel | null; kind?: ChannelKind; onClose(): void; onSaved(c: ModelChannel, note?: string): void }) {
+export function ChannelDialog({ link, channel, kind = "claude", focusKey = false, onClose, onSaved }: { link: HostLink; channel: ModelChannel | null; kind?: ChannelKind; focusKey?: boolean; onClose(): void; onSaved(c: ModelChannel, note?: string): void }) {
   const [d, setD] = useState<Draft>(() => draftOf(channel, kind));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<ChannelBalance | null>(null);
   const [siteModels, setSiteModels] = useState<string[] | null>(null);
+  const [presetId, setPresetId] = useState("");
   const first = useRef<HTMLInputElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  const keyInput = useRef<HTMLInputElement>(null);
+  useEffect(() => (focusKey ? keyInput : first).current?.focus(), [focusKey]);
   const set = (patch: Partial<Draft>) => setD((cur) => ({ ...cur, ...patch }));
   const editing = !!channel;
+  const preset = CHANNEL_PRESETS.find((entry) => entry.id === presetId);
+  const chatCompletions = d.kind === "dsh" && d.transport === "openai-completions";
+  const typed = modelLines(d.models, chatCompletions);
   const amoKeys = AMO_CHANNEL_KEYS.filter((k) => k.kind === d.kind);
   const keyFromLabel = AMO_CHANNEL_KEYS.find((k) => k.id === d.keyFrom)?.label;
+
+  function applyPreset(id: string) {
+    setPresetId(id);
+    const selected = CHANNEL_PRESETS.find((entry) => entry.id === id);
+    if (!selected) return;
+    const { kind, label, baseUrl, claudeAuth = "bearer", transport = null } = selected;
+    setD({ ...draftOf(null, kind), label, baseUrl, claudeAuth, transport });
+    setError(null);
+    setTest(null);
+    setSiteModels(null);
+  }
 
   async function save() {
     setBusy(true);
@@ -110,9 +143,9 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
     const input: ChannelInput = {
       label: d.label,
       baseUrl: d.baseUrl,
-      // DSH: the list's first name is the default; empty = DSH's built-in models.
+      // DSH chooses the first selected model, or lets the Host supply the catalog when empty.
       model: d.kind === "dsh" ? null : d.model.trim() || null,
-      ...(d.kind === "dsh" ? { models: modelLines(d.models), imageModels: modelLines(d.models).filter((m) => imageChecked(m, d.images, channel)) } : {}),
+      ...(d.kind === "dsh" ? { transport: d.transport, models: typed, imageModels: typed.filter((m) => imageChecked(m, d.images, channel, chatCompletions)) } : {}),
       balance: balanceOf(d),
       ...(d.kind === "claude" ? { smallModel: d.smallModel.trim() || null, claudeAuth: d.claudeAuth } : {}),
       ...(d.key.trim() ? { key: d.key.trim() } : { keyFrom: d.keyFrom }),
@@ -171,7 +204,6 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       setBusy(false);
     }
   }
-  const typed = modelLines(d.models);
   const toggleModel = (m: string) => set({ models: (typed.includes(m) ? typed.filter((x) => x !== m) : [...typed, m]).join("\n") });
 
   const tpl = BALANCE_TEMPLATES.find((t) => t.id === d.template);
@@ -183,32 +215,72 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       {!editing && (
         <div className="kind-choices" role="radiogroup" aria-label="渠道类型">
           {(["claude", "codex", "dsh"] as const).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={d.kind === k} className="kind-choice" onClick={() => set({ kind: k, keyFrom: null })} data-testid={`channel-kind-${k}`}>
-              {CHANNEL_KIND_LABEL[k]}
+            <button key={k} type="button" role="radio" aria-checked={d.kind === k} className="kind-choice" disabled={busy} onClick={() => {
+              if (d.kind === k) return;
+              setPresetId("");
+              setSiteModels(null);
+              set({ kind: k, transport: null, keyFrom: null });
+            }} data-testid={`channel-kind-${k}`}>
+              {k === "dsh" ? "第三方模型网关" : CHANNEL_KIND_LABEL[k]}
               <span className="kind-sub">{k === "claude" ? "用 Claude Code 跑" : k === "codex" ? "用 Codex 跑" : "用 DSH 跑"}</span>
             </button>
           ))}
         </div>
       )}
       <div className="channel-form">
+        {!editing && (
+          <label className="channel-field">
+            <span>渠道预设</span>
+            <select className="field" value={presetId} disabled={busy} onChange={(e) => applyPreset(e.target.value)}>
+              <option value="">手动填写</option>
+              {CHANNEL_PRESETS.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+            </select>
+          </label>
+        )}
+        {preset && (
+          <span className="settings-hint">
+            {preset.hint} <CredentialLink href={preset.docs} onOpenError={() => setError("未能打开系统浏览器。")}>接入说明</CredentialLink>
+          </span>
+        )}
+        {d.kind === "dsh" && (
+          <label className="channel-field">
+            <span>接口协议</span>
+            <select className="field" value={d.transport ?? ""} disabled={busy} onChange={(e) => {
+              setPresetId("");
+              setSiteModels(null);
+              set({ transport: e.target.value === "openai-completions" ? "openai-completions" : null });
+            }}>
+              <option value="">Anthropic Messages</option>
+              <option value="openai-completions">OpenAI Chat Completions</option>
+            </select>
+          </label>
+        )}
         <label className="channel-field">
           <span>名字</span>
           <input ref={first} className="field" value={d.label} maxLength={40} onChange={(e) => set({ label: e.target.value })} placeholder={d.kind === "claude" ? "例如 中转 Claude" : d.kind === "dsh" ? "例如 中转 DeepSeek" : "例如 GPT-Dxx"} aria-label="渠道名字" data-testid="channel-label" />
         </label>
         <label className="channel-field">
           <span>网址</span>
-          <input className="field mono" value={d.baseUrl} spellCheck={false} onChange={(e) => set({ baseUrl: e.target.value })} placeholder={PLACEHOLDER[d.kind]} aria-label="渠道网址" data-testid="channel-url" />
+          <input className="field mono" value={d.baseUrl} disabled={busy} spellCheck={false} onChange={(e) => {
+            setSiteModels(null);
+            set({ baseUrl: e.target.value });
+          }} placeholder={chatCompletions ? "https://example.com/v1" : PLACEHOLDER[d.kind]} aria-label="渠道网址" data-testid="channel-url" />
         </label>
         <label className="channel-field">
           <span>API Key</span>
           <span className="channel-key">
             <input
+              ref={keyInput}
               className="field"
               type="password"
               autoComplete="off"
               spellCheck={false}
               value={d.key}
-              onChange={(e) => set({ key: e.target.value })}
+              disabled={busy}
+              onChange={(e) => {
+                setSiteModels(null);
+                set({ key: e.target.value });
+              }}
               placeholder={keyFromLabel ? `正在用${keyFromLabel}；粘贴新 Key 改用它` : channel?.keySaved ? "已保存；粘贴新 Key 以替换" : "sk-…"}
               aria-label="API Key"
               data-testid="channel-key"
@@ -218,6 +290,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
                 key={k.id}
                 type="button"
                 className="chip small"
+                disabled={busy}
                 aria-pressed={d.keyFrom === k.id}
                 title={`不另存 Key，直接读旧 AMO 保存的那份（只读）${d.baseUrl ? "" : `；网址填 ${k.baseUrl}`}`}
                 onClick={() => set({ keyFrom: d.keyFrom === k.id ? null : k.id, key: "", ...(d.baseUrl ? {} : { baseUrl: k.baseUrl }) })}
@@ -244,7 +317,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
                   value={d.models}
                   spellCheck={false}
                   onChange={(e) => set({ models: e.target.value })}
-                  placeholder={"第三方叫这些模型的名字，一行一个，第一个是默认\n例如 deepseek/deepseek-v4-pro\n留空用 DSH 自带的（deepseek-v4-pro 等官方名字）"}
+                  placeholder={chatCompletions ? "每行一个渠道模型 ID，首个为默认" : "第三方叫这些模型的名字，一行一个，第一个是默认\n例如 deepseek/deepseek-v4-pro\n留空用 DSH 自带的（deepseek-v4-pro 等官方名字）"}
                   aria-label="模型列表"
                   data-testid="channel-models"
                 />
@@ -268,7 +341,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
                 <span>能看图</span>
                 <span className="channel-images" role="group" aria-label="能看图的型号" data-testid="channel-image-models">
                   {typed.map((m) => {
-                    const on = imageChecked(m, d.images, channel);
+                    const on = imageChecked(m, d.images, channel, chatCompletions);
                     return (
                       <button key={m} type="button" className="chip small mono" aria-pressed={on} title={on ? "能看图：DSH 会给它发图片；点一下取消" : "不收图片；这个型号能看图的话点亮它"} onClick={() => set({ images: { ...d.images, [m]: !on } })}>
                         {on ? `✓ ${m}` : m}
@@ -279,7 +352,9 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
               </div>
             )}
             <span className="settings-hint" data-testid="channel-dsh-hint">
-              DSH 用 Anthropic 接口连 DeepSeek：网址要填第三方的 Anthropic 兼容地址（不是 /v1 的 OpenAI 接口）。第三方的模型名和官方不一样时（比如 deepseek/deepseek-v4-pro），在上面列出来，DSH 就按这些名字发请求。「能看图」里点亮的型号才能在会话里发图片：DeepSeek 能看图的是 DeepSeek-V4.1-Flash（官方名 deepseek-flash，填进来会自动点亮），第三方给它起了别的名字时自己点亮。
+              {chatCompletions
+                ? "填渠道的基础网址，例如以 /v1 结尾的地址。可从网址读取并点选模型，或逐行填写渠道提供的模型 ID。发送图片前，在「能看图」中标记支持图片的型号。"
+                : "填第三方的 Anthropic 兼容地址，再填写渠道使用的 DeepSeek 模型名。官方名 deepseek-flash 会自动标为「能看图」，渠道使用其他名称时可手动标记。"}
             </span>
           </>
         )}

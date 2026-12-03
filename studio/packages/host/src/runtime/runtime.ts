@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { ApprovalDecision, Attachment, ChatSettings, HostEvent, Id, ModelProfile, ProfileChoices, QuestionReply, Session, SessionItem, SessionOptions, SessionRuntime, SessionStatus, SlashCommandList, SlashCommandResult, Workspace, AccountUsage, McpApply, OutsideSessionList, OutsideSessionPreview } from "@amo-studio/protocol";
+import type { ApprovalDecision, Attachment, ChatSettings, CodexAuthStatus, HostEvent, Id, ModelProfile, ProfileChoices, QuestionReply, Session, SessionItem, SessionOptions, SessionRuntime, SessionStatus, SlashCommandList, SlashCommandResult, Workspace, AccountUsage, McpApply, OutsideSessionList, OutsideSessionPreview } from "@amo-studio/protocol";
 import { parseRemoteProfileId } from "@amo-studio/protocol";
 import { newId, type HostEventInput, type SessionItemInput, type Store } from "../store/store.js";
 import { withDelivery } from "./items.js";
@@ -26,6 +26,7 @@ export interface ForkSpec {
 // belongs to. Codex and Claude implement the same operations; a few are runtime-specific (see the comments).
 
 export type SendMode = "start" | "steer" | "queue";
+export type CodexAuthAction = "read" | "login" | "cancel";
 
 /** `now` (立即发送, 2026-11-02): while a turn runs, the model reads the message at once (the turn's step gives way). */
 export interface SendOptions {
@@ -41,6 +42,7 @@ export interface RuntimeEvents {
 }
 
 export interface SessionRuntimeApi {
+  codexAuth?(action: CodexAuthAction): Promise<CodexAuthStatus>;
   /** `resumeFrom` (Claude only, 接续已有会话 2026-11-05): an outside Claude session the new one goes on from (a copy of it). */
   startSession(input: { taskId: Id | null; topicId: Id | null; profileId: Id; workspace: Workspace; title?: string; text?: string; options?: SessionOptions; resumeFrom?: string }): Promise<Session>;
   /** Claude only (接续已有会话, 2026-11-05): sessions started outside Studio that a new task can go on from. */
@@ -199,6 +201,10 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
   /** Claude's operations that are not about one session (接续已有会话). */
   private get claude(): SessionRuntimeApi | undefined {
     return this.runtimes.claude ?? this.fallback ?? undefined;
+  }
+
+  async codexAuth(action: CodexAuthAction): Promise<CodexAuthStatus> {
+    return this.forProfile("codex-default")?.codexAuth?.(action) ?? { status: "unavailable", message: "当前 Host 没有可用的 GPT 渠道。" };
   }
 
   startSession(input: Parameters<SessionRuntimeApi["startSession"]>[0]) {

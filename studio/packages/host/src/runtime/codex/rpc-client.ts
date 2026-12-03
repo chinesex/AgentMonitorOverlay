@@ -24,6 +24,9 @@ export interface ResponseMap {
   "turn/start": codex.v2.TurnStartResponse;
   "turn/steer": codex.v2.TurnSteerResponse;
   "turn/interrupt": codex.v2.TurnInterruptResponse;
+  "account/read": codex.v2.GetAccountResponse;
+  "account/login/start": codex.v2.LoginAccountResponse;
+  "account/login/cancel": codex.v2.CancelLoginAccountResponse;
 }
 export type ResponseOf<M extends ClientMethod> = M extends keyof ResponseMap ? ResponseMap[M] : unknown;
 

@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inTurn, type AccountUsage, type ApprovalDecision, type Attachment, type DshCheck, type FolderAccessStatus, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionOptions, type UserDelivery, type Workspace, type McpApply, type McpServerSpec } from "@amo-studio/protocol";
+import { inTurn, type AccountUsage, type ApprovalDecision, type Attachment, type DshChannelTransport, type DshCheck, type FolderAccessStatus, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionOptions, type UserDelivery, type Workspace, type McpApply, type McpServerSpec } from "@amo-studio/protocol";
 import type { Store } from "../../store/store.js";
 import { newId } from "../../store/store.js";
 import { MCP_SESSION_HEADER, type McpIdentities } from "../../mcp/identity.js";
@@ -9,6 +10,7 @@ import type { CredentialReader } from "../credentials.js";
 import { RuntimeBase, STOP_GRACE_MS, type SendMode, type SendOptions, type SessionRuntimeApi } from "../runtime.js";
 import { withDelivery } from "../items.js";
 import { AcpConnection, AcpError } from "./acp.js";
+import { DSH_GATEWAY_KEY_ENV, dshGatewayRoute, gatewayPatchYaml } from "./gateway.js";
 import { allTurnStats, dshLogText, dshTurnStats, type DshTurnStats } from "./session-log.js";
 import {
   ACP_VERSION,
@@ -56,9 +58,10 @@ import { acpServer, mcpFits, mcpSkippedNotice, type McpSkipped, type McpSource, 
 // cancels the turn so it goes at once, 2026-11-04). Images go when
 // the session's model takes them (2026-10-26: DSH tells at initialize, for the model its ACP agent starts on).
 
-/** A third-party DeepSeek endpoint DSH can be pointed at (an Anthropic Messages root, like https://api.deepseek.com/anthropic). */
+/** A third-party model endpoint run by DSH. Absent transport uses the existing DeepSeek route. */
 export interface DshProviderDef {
   baseUrl?: string;
+  transport?: DshChannelTransport;
   /**
    * The site's own model names (2026-10-19): given to DSH as its catalog (a `--patch` overlay), since DSH sends a
    * model's catalog id as is and a relay may know DeepSeek's models by other names (`deepseek/deepseek-v4-pro`).
@@ -72,7 +75,7 @@ export interface DshRuntimeOptions {
   store: Store;
   profiles: readonly ModelProfile[];
   credentials: CredentialReader;
-  /** Third-party DeepSeek channels by provider id (2026-10-19): the address their sessions' DSH talks to. */
+  /** Third-party channels by provider id: the address and catalog their sessions' DSH uses. */
   providers?: Record<string, DshProviderDef>;
   /** Studio's DSH folder: `home/` (DSH_HOME), `logs/`, `probe/`. */
   dir: string;
@@ -166,6 +169,8 @@ interface Live {
   imageKey: string;
   /** Channel model catalog when the process started. DSH only reads the patch when launching. */
   catalogModels: readonly string[];
+  /** Digest of the Chat Completions URL and key as they were when the process started. */
+  gatewayRouting: string | null;
   /** The session's model when the process started (its ACP agent's default); undefined = DSH's own default. */
   model: string | undefined;
   transcript: DshTranscript;
@@ -279,11 +284,12 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   async startSession(input: { taskId: Id | null; topicId: Id | null; profileId: Id; workspace: Workspace; title?: string; text?: string; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
-    // A channel's own model when none was picked (DSH's catalog id, `deepseek-official/<model>`).
+    // A channel supplies its default when the user has not picked a model.
     const options = { ...(profile.model && !input.options?.model ? { model: profile.model } : {}), ...(input.options ?? {}) };
     const token = this.options.identities?.issue();
     const permission = dshPermissionMode(options.permission);
     const catalogModels = this.ownModels(profile) ?? [];
+    const gatewayRouting = this.gatewayRouting(profile);
     const conn = this.spawn(input.workspace.path, profile, permission, `new-${Date.now()}`, options.model);
     const extra = this.extraMcp({ workspaceId: input.workspace.id, ...(options.mcp ? { mcp: options.mcp } : {}) });
     let session: Session;
@@ -295,6 +301,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const fit = fitMcp(extra.specs, init.mcp);
       skipped = fit.skipped;
       const created = await withoutFailingMcp(fit, skipped, (list) => conn.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: input.workspace.path, mcpServers: [...this.mcpServers(token), ...list] }));
+      this.requireGatewayRoute(profile, created.configOptions);
       this.remember(created.configOptions, profile);
       session = this.createSession({
         taskId: input.taskId,
@@ -312,7 +319,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       throw this.explain(err);
     }
     if (token) this.options.identities!.bind(token, session.id);
-    const live = this.adopt(session, conn, {}, permission, image, options.model, catalogModels);
+    const live = this.adopt(session, conn, {}, permission, image, options.model, catalogModels, gatewayRouting);
     live.mcpKey = extra.key;
     this.tellSkippedMcp(session.id, skipped);
     await this.applyOptions(session.id, live);
@@ -409,18 +416,19 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   private pickable(profile: ModelProfile): ModelOption[] {
     const config = this.cachedOptions(profile);
     const own = this.ownModels(profile);
-    return own ? channelModels(own, profile.model, config) : config ? this.modelsOf(profile, config) : [];
+    return own ? channelModels(own, profile.model, config, this.catalogRoute(profile)) : config ? this.modelsOf(profile, config) : [];
   }
 
   async choices(profileId: Id): Promise<ProfileChoices> {
     const profile = this.profile(profileId);
+    const base = { profileId, permissions: DSH_PERMISSIONS, defaultPermission: DSH_DEFAULT_PERMISSION };
+    if (this.channel(profile)?.transport) return { ...base, models: this.pickable(profile), source: "builtin" };
     let config = this.cachedOptions(profile);
     if (!config) {
       // Asked on this profile's own sign-in (a third-party channel's key, or the built-in one's account or key).
       await this.probe(profile).catch(() => undefined);
       config = this.cachedOptions(profile);
     }
-    const base = { profileId, permissions: DSH_PERMISSIONS, defaultPermission: DSH_DEFAULT_PERMISSION };
     // A channel with its own model names: those (the efforts are DSH's).
     const own = this.ownModels(profile);
     if (own) return { ...base, models: channelModels(own, profile.model, config), source: "builtin" };
@@ -597,7 +605,15 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     // A model of the other sign-in (picked before 设置 changed it) is not asked for: the agent starts on its default.
     const usable = model && this.routeAllowed(profile, model) ? model : undefined;
     let patch: string | null;
-    if (this.usesAccount(profile)) {
+    if (profile && this.channel(profile)?.transport) {
+      const key = profile.credentialId ? this.options.credentials.read(profile.credentialId) : null;
+      if (!key) throw Object.assign(new Error(`这个渠道还没有 Key（设置 → 模型 →「${profile.label}」→ 编辑）`), { code: "bad_request" });
+      patch = this.catalogPatch(profile, usable);
+      if (!patch) throw Object.assign(new Error(`「${profile.label}」还没有可用型号。请先在设置中刷新型号或添加型号。`), { code: "bad_request" });
+      delete env[DSH_KEY_ENV];
+      delete env[DSH_BASE_URL_ENV];
+      env[DSH_GATEWAY_KEY_ENV] = key;
+    } else if (this.usesAccount(profile)) {
       // The DSH desktop app's DeepSeek account (2026-11-03): its credentials file, no key.
       const file = dshAccountFile(this.options.env ?? process.env);
       if (!dshAccountSignedIn(file)) throw Object.assign(new Error(ACCOUNT_SIGN_IN), { code: "bad_request" });
@@ -644,7 +660,9 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   /** The session's process, started and resumed when there is none. */
   private ensureLive(session: Session): Promise<Live> {
     const existing = this.live.get(session.id);
-    if (existing?.conn.alive) return Promise.resolve(existing);
+    const profile = this.profile(session.profileId);
+    const gatewayRouting = this.gatewayRouting(profile);
+    if (existing?.conn.alive && (existing.inflight || existing.auto || existing.gatewayRouting === gatewayRouting)) return Promise.resolve(existing);
     const pending = this.starting.get(session.id);
     if (pending) return pending;
     const p = (async () => {
@@ -652,7 +670,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const workspace = this.store.getWorkspace(session.workspaceId);
       if (!workspace) throw new Error(`workspace ${session.workspaceId} not found`);
       const permission = dshPermissionMode(session.options.permission);
-      const profile = this.profile(session.profileId);
+      if (existing?.conn.alive) await this.release(session.id);
       const catalogModels = this.ownModels(profile) ?? [];
       const conn = this.spawn(workspace.path, profile, permission, session.id, session.options.model);
       let image = false;
@@ -665,12 +683,13 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
         skipped = fit.skipped;
         const token = this.options.identities?.tokenFor(session.id);
         const resumed = await withoutFailingMcp(fit, skipped, (list) => conn.request<{ configOptions?: ConfigOption[] }>("session/resume", { sessionId: session.runtimeRef, cwd: workspace.path, mcpServers: [...this.mcpServers(token), ...list] }));
+        this.requireGatewayRoute(profile, resumed.configOptions);
         this.remember(resumed.configOptions, this.profile(session.profileId));
       } catch (err) {
         conn.kill();
         throw this.explain(err);
       }
-      const live = this.adopt(session, conn, {}, permission, image, session.options.model, catalogModels);
+      const live = this.adopt(session, conn, {}, permission, image, session.options.model, catalogModels, gatewayRouting);
       live.mcpKey = extra.key;
       this.tellSkippedMcp(session.id, skipped);
       await this.applyOptions(session.id, live);
@@ -680,11 +699,12 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return p;
   }
 
-  private adopt(session: Session, conn: AcpConnection, applied: Live["applied"], permission: DshPermissionMode, images: boolean, model: string | undefined, catalogModels: readonly string[]): Live {
-    const live: Live = { conn, acpId: session.runtimeRef!, permission, applied, inflight: false, queue: [], images, imageKey: this.imageKey(this.options.profiles.find((p) => p.id === session.profileId) ?? null), catalogModels, model, transcript: new DshTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path, this.subagents), waiting: new Map(), idleTimer: null, measuredAt: 0, auto: null, mcpKey: "" };
+  private adopt(session: Session, conn: AcpConnection, applied: Live["applied"], permission: DshPermissionMode, images: boolean, model: string | undefined, catalogModels: readonly string[], gatewayRouting: string | null): Live {
+    const live: Live = { conn, acpId: session.runtimeRef!, permission, applied, inflight: false, queue: [], images, imageKey: this.imageKey(this.options.profiles.find((p) => p.id === session.profileId) ?? null), catalogModels, gatewayRouting, model, transcript: new DshTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path, this.subagents), waiting: new Map(), idleTimer: null, measuredAt: 0, auto: null, mcpKey: "" };
     this.live.set(session.id, live);
     conn.on("notification", (method, params) => {
-      if (method !== "session/update") return;
+      // Stdout can still deliver buffered frames after release or process exit.
+      if (this.closing || this.live.get(session.id) !== live || method !== "session/update") return;
       const p = params as { sessionId?: string; update?: AcpUpdate };
       if (p.sessionId !== live.acpId || !p.update) return;
       if (!live.inflight) this.autonomous(session.id, live, p.update);
@@ -1043,7 +1063,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const profile = (session && this.options.profiles.find((p) => p.id === session.profileId)) ?? null;
     // A channel with its own names: a model it does not list (picked before the list was set) stays on its default.
     const own = profile ? this.ownModels(profile) : null;
-    const listed = !own || !opts.model || own.some((m) => `deepseek-official/${m}` === opts.model);
+    const listed = !own || !opts.model || own.some((m) => `${this.catalogRoute(profile)}/${m}` === opts.model);
     // A model of the other sign-in (picked before 设置 changed it, 2026-11-03) stays on the default too.
     if (opts.model && listed && this.routeAllowed(profile, opts.model) && opts.model !== live.applied.model) {
       const value = dshModelValue(opts.model, this.cachedOptions(profile));
@@ -1051,7 +1071,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       live.applied.model = opts.model;
       this.remember(r.configOptions, profile);
     }
-    if (opts.effort && opts.effort !== live.applied.effort) {
+    if (opts.effort && !this.channel(profile)?.transport && opts.effort !== live.applied.effort) {
       const r = await live.conn.request<{ configOptions?: ConfigOption[] }>("session/set_config_option", { sessionId: live.acpId, configId: DSH_EFFORT_OPTION, value: opts.effort });
       live.applied.effort = opts.effort;
       this.remember(r.configOptions, profile);
@@ -1193,6 +1213,34 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return this.usesAccount(profile) ? DSH_ACCOUNT_OPTIONS_KEY : DSH_OPTIONS_KEY;
   }
 
+  private channel(profile: ModelProfile | null): DshProviderDef | undefined {
+    return profile?.provider ? this.options.providers?.[profile.provider] : undefined;
+  }
+
+  private catalogRoute(profile: ModelProfile | null): string {
+    return profile && this.channel(profile)?.transport ? dshGatewayRoute(profile.id) : "deepseek-official";
+  }
+
+  private requireGatewayRoute(profile: ModelProfile, config: readonly ConfigOption[] = []): void {
+    if (!this.channel(profile)?.transport) return;
+    const prefix = `${this.catalogRoute(profile)}/`;
+    const current = config.find((option) => option.id === DSH_MODEL_OPTION)?.currentValue;
+    if ((current && dshModelId(current).startsWith(prefix)) || dshModels(config).some((model) => model.id.startsWith(prefix))) return;
+    throw Object.assign(new Error("当前 DeepSeek Harness 没有加载 Chat Completions 渠道。请使用支持自定义模型 API 的新版 DSH，并在设置中检查运行环境。"), { code: "bad_request" });
+  }
+
+  private gatewayRouting(profile: ModelProfile | null): string | null {
+    const channel = this.channel(profile);
+    if (!channel?.transport) return null;
+    let key: string | null = null;
+    try {
+      if (profile?.credentialId) key = this.options.credentials.read(profile.credentialId);
+    } catch {
+      // Force a fresh process to surface a credential store error instead of using an old key.
+    }
+    return createHash("sha256").update(JSON.stringify([channel.baseUrl, key])).digest("hex");
+  }
+
   /** DSH's models on the profile's sign-in: the account's route on the account, the others with a key. */
   private modelsOf(profile: ModelProfile | null, config: readonly ConfigOption[]): ModelOption[] {
     return dshModels(config).filter((m) => this.routeAllowed(profile, m.id));
@@ -1200,23 +1248,25 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** The site's own model names of a channel profile, or null (DSH's built-in catalog). */
   private ownModels(profile: ModelProfile): string[] | null {
-    const models = profile.provider ? this.options.providers?.[profile.provider]?.models : undefined;
+    const models = this.channel(profile)?.models;
     return models?.length ? models : null;
   }
 
   private needsCatalogReload(session: Session, live: Live): boolean {
-    const id = session.options.model;
-    if (!id?.startsWith("deepseek-official/") || id === live.applied.model) return false;
-    const profile = this.options.profiles.find((p) => p.id === session.profileId);
-    const name = id.slice("deepseek-official/".length);
+    const profile = this.options.profiles.find((p) => p.id === session.profileId) ?? null;
+    if (live.gatewayRouting !== this.gatewayRouting(profile)) return true;
+    const route = `${this.catalogRoute(profile)}/`;
+    const id = session.options.model ?? (profile && this.channel(profile)?.transport ? profile.model : null);
+    if (!id?.startsWith(route) || id === live.applied.model) return false;
+    const name = id.slice(route.length);
     return !!(profile && this.ownModels(profile)?.includes(name) && !live.catalogModels.includes(name));
   }
 
   /** Which of a channel's own names take pictures: its 能看图 (2026-11-11), else DSH_IMAGE_MODELS among them. */
   private ownImages(profile: ModelProfile): ReadonlySet<string> {
-    const def = profile.provider ? this.options.providers?.[profile.provider] : undefined;
+    const def = this.channel(profile);
     const models = def?.models ?? [];
-    return new Set(def?.imageModels ? def.imageModels.filter((m) => models.includes(m)) : models.filter((m) => DSH_IMAGE_MODELS.has(m)));
+    return new Set(def?.imageModels ? def.imageModels.filter((m) => models.includes(m)) : def?.transport ? [] : models.filter((m) => DSH_IMAGE_MODELS.has(m)));
   }
 
   /**
@@ -1228,13 +1278,21 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   private catalogPatch(profile: ModelProfile, model?: string): string | null {
     const models = this.ownModels(profile);
     if (!models) return null;
-    const asked = model?.replace(/^deepseek-official\//, "");
-    const own = profile.model?.replace(/^deepseek-official\//, "");
+    const gateway = this.channel(profile);
+    const route = this.catalogRoute(profile);
+    const prefix = `${route}/`;
+    const asked = model?.startsWith(prefix) ? model.slice(prefix.length) : gateway?.transport ? undefined : model;
+    const own = profile.model?.startsWith(prefix) ? profile.model.slice(prefix.length) : gateway?.transport ? undefined : profile.model;
     const first = asked && models.includes(asked) ? asked : own && models.includes(own) ? own : models[0]!;
     const dir = join(this.options.dir, "patches");
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${profile.provider}-${first.replace(/[^A-Za-z0-9._-]+/g, "_")}.yml`);
-    writeFileSync(file, catalogPatchYaml(profile.label, models, first, this.ownImages(profile)));
+    const images = this.ownImages(profile);
+    const patch = gateway?.transport && gateway.baseUrl
+      ? gatewayPatchYaml(route, profile.label, gateway.baseUrl, models, first, images)
+      : catalogPatchYaml(profile.label, models, first, images);
+    const name = gateway?.transport ? createHash("sha256").update(patch).digest("hex").slice(0, 16) : first.replace(/[^A-Za-z0-9._-]+/g, "_");
+    const file = join(dir, `${profile.provider}-${name}.yml`);
+    writeFileSync(file, patch);
     return file;
   }
 
@@ -1261,7 +1319,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** Whether a model id belongs to the profile's sign-in: the account's route on the account, any other with a key. */
   private routeAllowed(profile: ModelProfile | null, id: string): boolean {
-    return id.startsWith(`${DSH_ACCOUNT_PROVIDER}/`) === this.usesAccount(profile);
+    if (this.channel(profile)?.transport) return id.startsWith(`${this.catalogRoute(profile)}/`);
+    return !id.startsWith("xplatform-ch-") && id.startsWith(`${DSH_ACCOUNT_PROVIDER}/`) === this.usesAccount(profile);
   }
 
   /** The desktop app's credentials and the ACP agent on the account's `model` (its default when none), as a DSH patch file. */
@@ -1295,6 +1354,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   private cachedOptions(profile: ModelProfile | null): ConfigOption[] | null {
+    if (this.channel(profile)?.transport) return null;
     try {
       const v = JSON.parse(this.store.getKv(this.optionsKey(profile))?.value ?? "null") as unknown;
       return Array.isArray(v) ? (v as ConfigOption[]) : null;
@@ -1416,10 +1476,10 @@ export function noImagesMessage(profile: ModelProfile, models: readonly ModelOpt
 }
 
 /** A channel's own model names as Studio's models (`deepseek-official/<name>`), with the efforts DSH offers. */
-export function channelModels(models: readonly string[], profileModel: string | null | undefined, config: readonly ConfigOption[] | null): ModelOption[] {
+export function channelModels(models: readonly string[], profileModel: string | null | undefined, config: readonly ConfigOption[] | null, route = "deepseek-official"): ModelOption[] {
   const effort = config?.find((c) => c.id === DSH_EFFORT_OPTION);
   const efforts = (effort?.options ?? []).map((o) => o.value).filter((v): v is string => !!v);
-  const ids = models.map((m) => `deepseek-official/${m}`);
+  const ids = models.map((m) => `${route}/${m}`);
   const def = profileModel && ids.includes(profileModel) ? profileModel : ids[0];
   return ids.map((id, i) => ({ id, label: models[i]!, efforts, ...(effort?.currentValue ? { defaultEffort: effort.currentValue } : {}), ...(id === def ? { isDefault: true } : {}) }));
 }

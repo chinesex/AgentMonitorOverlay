@@ -7,6 +7,7 @@
 //   [[context: N]]           the usage update says N tokens in use
 //   [[env]]                  the reply tells the permission mode and whether a key and a home were given
 //   [[endpoint]]             the reply tells the DeepSeek address, key and model it was given (third-party channels)
+//   [[gateway]]              performs a Chat Completions request to the test gateway in the provider patch
 //   [[auth]]                 the reply tells whether a key was given, the credentials file of the account patch and the model
 //   [[mcp: TOOL {ARGS}]]     connects to the session's first MCP server, calls TOOL (optional JSON args), replies its instructions and result
 //   [[mcp-list]]             the reply names the MCP servers the session was given (session/new or resume)
@@ -79,7 +80,7 @@ function patchedImageModels(): Set<string> | null {
   if (!path || !existsSync(path)) return null;
   const text = readFileSync(path, "utf8");
   if (!/^\s*- id: (".*")\s*$/m.test(text)) return null;
-  return new Set([...text.matchAll(/^\s*- id: (".*")\s*\r?\n\s+inputModalities: \[([^\]]*)\]/gm)].filter((m) => m[2]!.includes('"image"')).map((m) => JSON.parse(m[1]!) as string));
+  return new Set([...text.matchAll(/^\s*- id: (".*")\s*\r?\n\s+(?:inputModalities|input): \[([^\]]*)\]/gm)].filter((m) => m[2]!.includes('"image"')).map((m) => JSON.parse(m[1]!) as string));
 }
 /** The models a `--patch` file lists (`- id: "<name>"` under llm-deepseek), its `acp` default first. */
 function patchedModels(): Array<{ value: string; name: string; description?: string }> | null {
@@ -91,7 +92,7 @@ function patchedModels(): Array<{ value: string; name: string; description?: str
   if (!ids.length) return null;
   const def = /^\s*model: (".*")\s*$/m.exec(text);
   const first = def ? (JSON.parse(def[1]!) as string) : ids[0]!;
-  return [first, ...ids.filter((i) => i !== first)].map((id) => ({ value: JSON.stringify(["deepseek-official", id]), name: id }));
+  return [first, ...ids.filter((i) => i !== first)].map((id) => ({ value: JSON.stringify([PROVIDER, id]), name: id }));
 }
 /**
  * Studio's account patch (2026-11-03): the credentials file it points the store at, and the `acp` provider. Like DSH,
@@ -105,6 +106,8 @@ function patchText(): string {
 const CREDENTIALS_FILE = /^- id: credentials\s+config:\s+path: (".*")\s*$/m.exec(patchText())?.[1];
 const CREDENTIALS = CREDENTIALS_FILE ? (JSON.parse(CREDENTIALS_FILE) as string) : null;
 const PROVIDER = /^\s*provider: "?([\w-]+)"?\s*$/m.exec(patchText())?.[1] ?? "deepseek-official";
+const GATEWAY_BASE = /^\s*baseURL: (".*")\s*$/m.exec(patchText())?.[1];
+const GATEWAY_KEY_ENV = /^\s*apiKeyEnv: (\w+)\s*$/m.exec(patchText())?.[1];
 const SIGNED_IN = !!CREDENTIALS && existsSync(CREDENTIALS) && readFileSync(CREDENTIALS, "utf8").includes("deepseek-account-platform/default:");
 const ACCOUNT_MODELS = SIGNED_IN
   ? [
@@ -276,6 +279,15 @@ async function prompt(params: { sessionId: string; prompt: Array<{ type: string;
       reply = `SUB DONE ${childId}`;
     }
     if (/\[\[endpoint\]\]/.test(text)) reply = `ENDPOINT base=${process.env.DEEPSEEK_BASE_URL ?? ""} key=${process.env.DEEPSEEK_API_KEY ?? ""} model=${s.model}`;
+    if (/\[\[gateway\]\]/.test(text)) {
+      const base = GATEWAY_BASE ? new URL(JSON.parse(GATEWAY_BASE) as string) : null;
+      const key = GATEWAY_KEY_ENV ? process.env[GATEWAY_KEY_ENV] : null;
+      const [provider, model] = JSON.parse(s.model) as [string, string];
+      if (base?.hostname !== "127.0.0.1" || !key || provider !== PROVIDER || !patchText().includes("api: openai-completions")) throw new RpcError(-32603, "Missing test gateway configuration");
+      const response = await fetch(`${base.href}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model, messages: [{ role: "user", content: text }] }) });
+      if (!response.ok) throw new RpcError(-32603, `Test gateway returned HTTP ${response.status}`);
+      reply = (await response.json() as { choices: Array<{ message: { content: string } }> }).choices[0]!.message.content;
+    }
     if (/\[\[auth\]\]/.test(text)) reply = `AUTH key=${process.env.DEEPSEEK_API_KEY ? "yes" : "no"} credentials=${CREDENTIALS ?? ""} model=${s.model}`;
     if (/\[\[mcp-list\]\]/.test(text)) reply = `MCP-LIST ${a.mcp.map((m) => `${m.name}:${m.url ? "http" : "stdio"}`).join(",")}`;
     if (/\[\[env\]\]/.test(text)) reply = `ENV permission=${process.env.DSH_PERMISSION_MODE ?? ""} key=${process.env.DEEPSEEK_API_KEY ? "yes" : "no"} home=${process.env.DSH_HOME ? "yes" : "no"} model=${s.model} effort=${s.effort}`;
@@ -374,6 +386,9 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
     case "session/list":
       return { sessions: Object.entries(load()).map(([sessionId, s]) => ({ sessionId, cwd: s.cwd })) };
     case "session/close":
+      if (process.argv.includes("--late-close-update")) {
+        update(String(params.sessionId), { sessionUpdate: "agent_message_chunk", messageId: randomUUID(), content: { type: "text", text: "LATE CLOSE UPDATE" } });
+      }
       active.delete(String(params.sessionId));
       return {};
     case "session/set_config_option": {

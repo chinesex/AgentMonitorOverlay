@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { CHANNEL_KIND_LABEL, RUNTIME_LABELS, type ChannelKind, type CredentialStatus, type ModelChannel, type ModelProfile, type ProfileEndpoint, type StudioSettings } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { useLiveResource } from "../host/live.js";
@@ -132,6 +132,7 @@ export function ChannelPage({
   channel,
   credentials,
   extra,
+  credentialsTarget,
   onEdit,
   onRemoved,
 }: {
@@ -141,6 +142,7 @@ export function ChannelPage({
   channel: ModelChannel | undefined;
   credentials: readonly CredentialStatus[] | null;
   extra?: ReactNode;
+  credentialsTarget?: Ref<HTMLDivElement>;
   onEdit(c: ModelChannel): void;
   onRemoved(c: ModelChannel): void;
 }) {
@@ -249,7 +251,7 @@ export function ChannelPage({
         )}
         {!channel && <EndpointRow link={link} profileId={profile.id} />}
         <CredentialMessage message={message} />
-        {extra && <div className="channel-extra">{extra}</div>}
+        {extra && <div className="channel-extra" ref={credentialsTarget} tabIndex={-1}>{extra}</div>}
       </section>
       <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} />
       <AutoCompactSection key={`compact-${profile.id}`} link={link} settings={settings} profile={profile} />

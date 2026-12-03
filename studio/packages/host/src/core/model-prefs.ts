@@ -1,6 +1,6 @@
 import type { ModelPrefs, ProfileChoices, SessionOptions } from "@amo-studio/protocol";
 import type { Store } from "../store/store.js";
-import { HostError } from "./shared.js";
+import { HostError, isDshGatewayModelId } from "./shared.js";
 
 // 设置 → 模型 → 型号顺序和默认 (stage 12, S12-J): per profile, the order of its models in every picker and the model,
 // reasoning effort and permissions a new session gets when none is chosen. Kept in the Host's kv table.
@@ -35,9 +35,10 @@ export function writeModelPrefs(store: Store, profileIds: readonly string[], inp
     if (typeof raw !== "object" || Array.isArray(raw)) throw new HostError("bad_request", `modelPrefs.${profileId} must be an object`);
     const o = raw as Record<string, unknown>;
     if (o.order !== undefined && (!Array.isArray(o.order) || o.order.length > 200 || o.order.some((x) => typeof x !== "string"))) throw new HostError("bad_request", "order must list model ids");
+    const model = typeof o.model === "string" && isDshGatewayModelId(o.model) ? o.model : text(o.model, "model");
     const prefs: ModelPrefs = {
       ...(Array.isArray(o.order) && o.order.length ? { order: [...new Set(o.order as string[])] } : {}),
-      ...(text(o.model, "model") ? { model: text(o.model, "model")! } : {}),
+      ...(model ? { model } : {}),
       ...(text(o.effort, "effort") ? { effort: text(o.effort, "effort")! } : {}),
       ...(text(o.permission, "permission") ? { permission: text(o.permission, "permission")! } : {}),
     };

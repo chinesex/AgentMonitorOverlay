@@ -240,6 +240,8 @@ export interface FakeAppServerOptions {
   script?: TurnScript;
   /** Whether model/list offers a fast speed tier (stage 13). Default: only on the ChatGPT login ("openai"), as Codex does. */
   speedTiers?: boolean;
+  account?: "chatgpt" | "apiKey" | "managed" | null;
+  accountLoginUrl?: string;
 }
 
 export interface FakeAppServer {
@@ -251,6 +253,7 @@ export interface FakeAppServer {
   calls: Array<{ method: string; params: unknown }>;
   /** The ChatGPT login's access token runs out: `account/rateLimits/read` fails with 401 until `account/read` refreshes it. */
   expireToken(): void;
+  completeAccountLogin(success: boolean, error?: string): void;
   close(): Promise<void>;
 }
 
@@ -268,6 +271,8 @@ export async function startFakeAppServer(options: FakeAppServerOptions = {}): Pr
   const calls: FakeAppServer["calls"] = [];
   let nextRequestId = 0;
   let tokenExpired = false;
+  let account = options.account === undefined ? "chatgpt" : options.account;
+  let loginId: string | undefined;
 
   // An HTTP server carries the WebSocket server so it can listen inside Studio's port range (red line 6). The
   // WebSocket server is attached only once listening succeeded: it re-emits the HTTP server's errors, which would turn
@@ -551,7 +556,20 @@ export async function startFakeAppServer(options: FakeAppServerOptions = {}): Pr
     // An expired token: the error codex-cli 0.162 answers with (问题 #18); `account/read` with refreshToken renews it.
     "account/read": (_client, params) => {
       if (params.refreshToken) tokenExpired = false;
-      return { account: { type: "chatgpt", email: "fake@example.com", planType: "plus", workspaceName: null }, requiresOpenaiAuth: true };
+      return {
+        account: account === "chatgpt" ? { type: account, email: "fake@example.com", planType: "plus", workspaceName: null } : account === "apiKey" ? { type: account } : null,
+        requiresOpenaiAuth: account !== "managed",
+      };
+    },
+    "account/login/start": (_client, params) => {
+      if (params.type !== "chatgpt") throw rpcError(-32602, "unsupported login type");
+      loginId = randomUUID();
+      return { type: "chatgpt", loginId, authUrl: options.accountLoginUrl ?? "https://auth.openai.com/oauth/authorize?state=fixture" };
+    },
+    "account/login/cancel": (_client, params) => {
+      if (!loginId || params.loginId !== loginId) return { status: "notFound" };
+      loginId = undefined;
+      return { status: "canceled" };
     },
     // A ChatGPT login's quota: 5-hour and weekly windows.
     "account/rateLimits/read": () => {
@@ -735,6 +753,12 @@ export async function startFakeAppServer(options: FakeAppServerOptions = {}): Pr
     calls,
     expireToken: () => {
       tokenExpired = true;
+    },
+    completeAccountLogin: (success, error) => {
+      if (!loginId) throw new Error("no pending account login");
+      if (success) account = "chatgpt";
+      for (const c of clients) send(c, { method: "account/login/completed", params: { loginId, success, error: error ?? null } });
+      loginId = undefined;
     },
     close: () =>
       new Promise<void>((resolve) => {

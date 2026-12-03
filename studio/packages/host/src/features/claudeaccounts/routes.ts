@@ -5,7 +5,7 @@ import { route, type Route, obj } from "../../http/route.js";
 export function claudeAccountsRoutes(service: HostService): Route[] {
   const a = service.claudeAccounts;
   return [
-    route("GET /api/claude-accounts", () => a.state()),
+    route("GET /api/claude-accounts", () => a.read()),
     route("POST /api/claude-accounts", ({ body }) => a.add(obj(body).label, obj(body).signIn)),
     route("PUT /api/claude-accounts/current", ({ body }) => a.switchTo(obj(body).id)),
     route("POST /api/claude-accounts/:id/login", ({ params }) => a.login(params.id!)),

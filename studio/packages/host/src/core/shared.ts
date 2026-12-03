@@ -42,9 +42,13 @@ export function sessionMoving(s: Session): boolean {
   return !!s.wake?.loop || !!s.wake?.limit || s.writer === "terminal-handoff" || s.writer === "terminal-shared";
 }
 
+/** Namespaced Chat Completions models preserve the endpoint's exact model ID. */
+export const isDshGatewayModelId = (value: string): boolean => /^xplatform-ch-[a-f0-9]{8}\/[^\s\x00-\x1f\x7f]{1,199}$/u.test(value);
+
 /** Checks one option value: a short CLI id (model names like "glm-5.3[1m]" included). */
 export function optionValue(v: unknown, field: string): string | undefined {
   if (v === undefined || v === null || v === "") return undefined;
+  if (field === "model" && typeof v === "string" && isDshGatewayModelId(v)) return v;
   if (typeof v !== "string" || v.length > 100 || !/^[\w.:\-[\]/ ]+$/.test(v)) throw new HostError("bad_request", `${field} is not a valid value`);
   return v;
 }
@@ -98,8 +102,5 @@ export function boundedText(value: unknown, field: string, max: number): string 
   return text;
 }
 
-/**
- * Credentials Studio may write (the Claude subscription token went 2026-10-27): the built-in DeepSeek's API key since
- * 2026-11-03 (a computer that never had old AMO had no way to set it; 设置 → 模型 → DeepSeek).
- */
-export const WRITABLE_CREDENTIALS = new Set<string>(["deepseek-v4"]);
+/** API keys for the built-in channels. Subscription sign-in is handled by the provider runtime. */
+export const WRITABLE_CREDENTIALS = new Set<string>(["deepseek-v4", "glm-5.2"]);

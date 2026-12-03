@@ -44,6 +44,11 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
       <span className="settings-hint">
         用本机 Claude Code 的登录。可以登录多个账号（每个账号一个独立的配置目录，Claude Code 官方的多账号做法），在这里或左下角的额度里切换；Claude 订阅的会话都用「正在使用」的那个账号。
       </span>
+      <div className="settings-row">
+        <button type="button" className="btn-ghost small" disabled={!!busy} onClick={() => void act("check", () => call(link, "GET /api/claude-accounts"))}>
+          {busy === "check" ? "正在检测…" : "重新检测登录"}
+        </button>
+      </div>
       <div className="claude-accounts" role="list">
         {state.accounts.map((a) => (
           <AccountRow
@@ -122,7 +127,7 @@ function AccountRow({
 }) {
   const [code, setCode] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
-  const signedIn = a.signedIn !== false;
+  const signedIn = a.signedIn === true;
   const waiting = a.login?.state === "waiting";
   const sub = [a.email && a.email !== a.label ? a.email : null, a.plan ? (PLAN[a.plan] ?? a.plan) : null].filter(Boolean).join(" · ");
   return (
@@ -152,7 +157,7 @@ function AccountRow({
         {current && <span className="claude-account-badge">✓ 正在使用</span>}
         {a.isDefault && <span className="claude-account-tag">本机默认</span>}
         <span className="spacer" />
-        {!current && signedIn && !waiting && (
+        {!current && a.signedIn !== false && !waiting && (
           <button
             type="button"
             className="btn-primary small"
@@ -165,7 +170,7 @@ function AccountRow({
           </button>
         )}
         {!waiting && (
-          <button type="button" className="btn-ghost small" disabled={!!busy} onClick={() => void act(`login:${a.id}`, () => call(link, "POST /api/claude-accounts/:id/login", { id: a.id }))} title="在浏览器里重新登录这个账号">
+          <button type="button" className="btn-ghost small" disabled={!!busy} onClick={() => void act(`login:${a.id}`, () => call(link, "POST /api/claude-accounts/:id/login", { id: a.id }))} title="在浏览器里登录这个账号">
             {signedIn ? "重新登录" : "登录"}
           </button>
         )}
@@ -189,7 +194,7 @@ function AccountRow({
         )}
       </div>
       <span className="claude-account-sub">
-        <span className={`credential-state${signedIn ? " saved" : ""}`}>{a.signedIn === null ? "无法检测登录" : signedIn ? "已登录" : "未登录"}</span>
+        <span className={`credential-state${signedIn ? " saved" : ""}`}>{a.signedIn === null ? "登录状态未确认" : signedIn ? "已登录" : "未登录"}</span>
         {sub && <span>{sub}</span>}
         <code className="login-dir" title={a.dir}>
           {a.dir}

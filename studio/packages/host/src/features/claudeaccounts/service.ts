@@ -24,6 +24,14 @@ export class ClaudeAccountsFeature extends Feature {
     return this.accounts.state();
   }
 
+  /** The account pane probes the CLI without blocking ordinary settings reads. */
+  async read(): Promise<ClaudeAccountsState> {
+    if (process.env.AMO_STUDIO_TEST !== "1") {
+      await Promise.allSettled(this.state().accounts.map(({ id }) => this.accounts.refresh(id)));
+    }
+    return this.state();
+  }
+
   /** `signIn: false` only in test runs (AMO_STUDIO_TEST=1): the test writes the login itself, no browser opens. */
   add(label: unknown, signIn?: unknown): ClaudeAccountsState {
     const skip = signIn === false && process.env.AMO_STUDIO_TEST === "1";

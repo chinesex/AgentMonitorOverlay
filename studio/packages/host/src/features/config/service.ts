@@ -7,8 +7,8 @@ import { readShellHelp, SHELL_HELP_KEY } from "../../runtime/agent-env.js";
 import { applyModelPrefs, readModelPrefs, writeModelPrefs } from "../../core/model-prefs.js";
 import { providerModelChoices } from "../../runtime/choices.js";
 import { newId } from "../../store/store.js";
-import type { CredentialStore } from "../../runtime/credentials.js";
-import { HostError, sessionOptions, boundedText, PRESETS_KEY, MAX_PRESETS, WRITABLE_CREDENTIALS, DISABLED_FEATURES_KEY, EXPERIMENTAL_FEATURES_KEY, TEAM_AUTO_SEND_KEY, QUOTA_DISPLAY_KEY, QUICK_MODELS_KEY, PROJECT_GROUPS_KEY, TOPIC_GROUPS_KEY, SUBSESSION_NOTES_KEY } from "../../core/shared.js";
+import { SystemCredentialError, type CredentialStore } from "../../runtime/credentials.js";
+import { HostError, sessionOptions, boundedText, isDshGatewayModelId, PRESETS_KEY, MAX_PRESETS, WRITABLE_CREDENTIALS, DISABLED_FEATURES_KEY, EXPERIMENTAL_FEATURES_KEY, TEAM_AUTO_SEND_KEY, QUOTA_DISPLAY_KEY, QUICK_MODELS_KEY, PROJECT_GROUPS_KEY, TOPIC_GROUPS_KEY, SUBSESSION_NOTES_KEY } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 
 /** Studio settings, 常用预设, model credentials, model choices and subscription usage. */
@@ -76,7 +76,7 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
       const o = n && typeof n === "object" ? (n as Record<string, unknown>) : {};
       const profileId = typeof o.profileId === "string" ? o.profileId : "";
       if (!this.profiles.some((p) => p.id === profileId)) throw new HostError("bad_request", `unknown profile ${profileId}`);
-      const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && o.model.length <= 100 ? o.model : undefined;
+      const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && (o.model.length <= 100 || isDshGatewayModelId(o.model)) ? o.model : undefined;
       if (model === undefined) throw new HostError("bad_request", "subsessionNotes entries are { profileId, model: string | null, note }");
       const note = typeof o.note === "string" ? o.note.trim() : "";
       if (note.length > SUBSESSION_NOTE_MAX) throw new HostError("bad_request", `a note is limited to ${SUBSESSION_NOTE_MAX} characters`);
@@ -303,7 +303,7 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
         const o = q && typeof q === "object" ? (q as Record<string, unknown>) : {};
         const profileId = typeof o.profileId === "string" ? o.profileId : "";
         if (!this.profiles.some((p) => p.id === profileId)) throw new HostError("bad_request", `unknown profile ${profileId}`);
-        const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && o.model.length <= 100 ? o.model : undefined;
+        const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && (o.model.length <= 100 || isDshGatewayModelId(o.model)) ? o.model : undefined;
         if (model === undefined) throw new HostError("bad_request", "quickModels entries are { profileId, model: string | null }");
         if (!out.some((x) => x.profileId === profileId && x.model === model)) out.push({ profileId, model });
       }
@@ -431,12 +431,22 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
     const reader = this.options.credentials;
     // The person's own channels keep their keys in their own cards (设置 → 模型 → 渠道).
     const ids = [...new Set(this.profiles.flatMap((p) => (p.credentialId && !p.custom ? [p.credentialId] : [])))];
-    return ids.map((id) => ({
-      id,
-      usedBy: this.profiles.filter((p) => p.credentialId === id && !p.custom).map((p) => p.label),
-      saved: !!reader?.read(id),
-      writable: WRITABLE_CREDENTIALS.has(id) && !!reader && "write" in reader,
-    }));
+    return ids.map((id) => {
+      const saved = !!reader?.read(id);
+      const error = saved ? undefined : reader?.statusError?.();
+      return {
+        id,
+        usedBy: this.profiles.filter((p) => p.credentialId === id && !p.custom).map((p) => p.label),
+        saved,
+        writable: WRITABLE_CREDENTIALS.has(id) && !!reader && "write" in reader,
+        ...(error ? { error } : {}),
+      };
+    });
+  }
+
+  async refreshCredentials(): Promise<CredentialStatus[]> {
+    await this.options.credentials?.refresh?.();
+    return this.credentials();
   }
 
   saveCredential(id: string, secret: unknown): CredentialStatus[] {
@@ -444,12 +454,22 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
     const value = typeof secret === "string" ? secret.trim() : "";
     if (!value) throw new HostError("bad_request", "secret is required");
     if (value.length > 4096 || /\s/.test(value)) throw new HostError("bad_request", "这不像一个令牌：应是一整串不含空格和换行的字符");
-    store.write(id, value);
+    try {
+      store.write(id, value);
+    } catch (error) {
+      if (error instanceof SystemCredentialError) throw new HostError("runtime_error", error.message);
+      throw error;
+    }
     return this.credentials();
   }
 
   removeCredential(id: string): CredentialStatus[] {
-    this.writableStore(id).remove(id);
+    try {
+      this.writableStore(id).remove(id);
+    } catch (error) {
+      if (error instanceof SystemCredentialError) throw new HostError("runtime_error", error.message);
+      throw error;
+    }
     return this.credentials();
   }
 

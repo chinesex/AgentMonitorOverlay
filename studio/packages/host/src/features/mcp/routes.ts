@@ -12,6 +12,12 @@ export function mcpRoutes(service: HostService): Route[] {
     route("DELETE /api/mcp/servers/:id", ({ params }) => (service.mcp.remove(params.id!), { ok: true })),
     route("GET /api/mcp/projects/:id", ({ params }) => service.mcp.project(params.id!)),
     route("PUT /api/mcp/projects/:id", ({ params, body }) => service.mcp.setProject(params.id!, obj(body))),
+    route("POST /api/mcp/projects/:id/connect", ({ params, body }) => service.mcp.connectProjectProvider(params.id!, obj(body).provider)),
+    route("GET /api/mcp/projects/:id/appsflyer/login", ({ params }) => service.mcp.appsFlyerAuthStatus(params.id!)),
+    route("POST /api/mcp/projects/:id/appsflyer/login", ({ params }) => service.mcp.startAppsFlyerAuth(params.id!)),
+    route("DELETE /api/mcp/projects/:id/appsflyer/login", ({ params }) => service.mcp.cancelAppsFlyerAuth(params.id!)),
+    route("GET /api/mcp/projects/:id/appsflyer/apps", ({ params }) => service.mcp.appsFlyerProjects(params.id!)),
+    route("PUT /api/mcp/projects/:id/appsflyer/app", ({ params, body }) => service.mcp.bindAppsFlyerProject(params.id!, obj(body).appId)),
     route("POST /api/mcp/projects/:id/check", ({ params, body }) => {
       const { serverId } = obj(body);
       if (typeof serverId !== "string" || !serverId) throw new HostError("bad_request", "请选择要检查的 MCP 连接");

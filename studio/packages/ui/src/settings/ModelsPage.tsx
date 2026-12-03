@@ -1,7 +1,7 @@
-import { useState } from "react";
-import type { ChannelKind, ChannelModelRefresh, ModelChannel, StudioSettings } from "@amo-studio/protocol";
+import { useRef, useState } from "react";
+import type { ChannelKind, ChannelModelRefresh, ModelChannel, ModelProfile, StudioSettings } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
-import { CredentialMessage, useCredentials, type SettingsMessage } from "./CredentialsSection.js";
+import { CredentialMessage, GlmCredentialSection, useCredentials, type SettingsMessage } from "./CredentialsSection.js";
 import { PresetsSection } from "./PresetsSection.js";
 import { ChannelNavItem, ChannelPage, SCHEME, useChannels } from "./ChannelsSection.js";
 import { ChannelDialog } from "./ChannelDialog.js";
@@ -9,7 +9,9 @@ import { QuickModelsSection } from "./QuickModelsSection.js";
 import { DshSection } from "./DshSection.js";
 import { ClaudeCodeSection } from "./ClaudeCodeSection.js";
 import { ClaudeAccountsSection } from "./ClaudeAccountsSection.js";
+import { CodexAccountSection } from "./CodexAccountSection.js";
 import { useProfiles } from "../lib/balance.js";
+import { invalidateProfileChoices } from "../lib/choices.js";
 
 /** What each 「+ … 方案」 adds. */
 const ADD_HINT = {
@@ -23,8 +25,9 @@ const ADD_HINT = {
 // channel — and the chosen entry on the right. A channel's page holds everything about it: key, balance, hiding, the
 // Claude subscription's accounts (Claude 多账号, 2026-11-03) or the DSH clone, the order and defaults of its models, and its 自动压缩点.
 
-/** The built-in Claude subscription channel: it signs in through the person's own Claude Code. */
+const CODEX = "codex-default";
 const CLAUDE_SUBSCRIPTION = "claude-subscription";
+const GLM = "claude-glm";
 
 type View = { kind: "channel"; id: string } | { kind: "quick" } | { kind: "presets" };
 
@@ -38,8 +41,17 @@ const SOURCE_LABEL: Record<Extract<ChannelModelRefresh, { status: "updated" }>["
   dsh: "本机 DSH",
 };
 
+function credentialAction(profile: ModelProfile | undefined): string | null {
+  if (!profile) return null;
+  if (profile.custom) return "编辑渠道";
+  if (profile.id === CODEX || profile.id === CLAUDE_SUBSCRIPTION) return "管理登录";
+  if (profile.id === GLM) return "设置 API Key";
+  if (profile.runtime === "dsh") return "检查连接";
+  return null;
+}
+
 export function ModelsPage({ link, settings }: { link: HostLink; settings: StudioSettings | null }) {
-  const [list] = useCredentials(link);
+  const { list, setCredentials, reloadCredentials } = useCredentials(link);
   const profiles = useProfiles(link);
   const [channels, reloadChannels] = useChannels(link);
   const [view, setViewState] = useState<View | null>(lastView);
@@ -47,11 +59,12 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     lastView = v;
     setViewState(v);
   };
-  const [dialog, setDialog] = useState<{ channel: ModelChannel | null; kind: ChannelKind } | null>(null);
+  const [dialog, setDialog] = useState<{ channel: ModelChannel | null; kind: ChannelKind; focusKey?: boolean } | null>(null);
   const [message, setMessage] = useState<SettingsMessage>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [results, setResults] = useState<ChannelModelRefresh[] | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const credentialsTarget = useRef<HTMLDivElement>(null);
   if (!profiles) return <span className="settings-hint">正在读取渠道…</span>;
 
   const builtin = profiles.filter((p) => !p.custom);
@@ -62,13 +75,14 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
   const profile = current.kind === "channel" ? profiles.find((p) => p.id === current.id) : undefined;
   const channel = profile ? channels.find((c) => c.id === profile.id) : undefined;
 
-  // A channel on Claude Code: which one it runs on (none in the portable build until installed), and the Claude
-  // subscription's sign-in; DeepSeek on DSH's own harness (stage 17): where the clone is, and 「检查」.
   const extra =
-    profile?.runtime === "claude" ? (
+    profile?.id === CODEX ? (
+      <CodexAccountSection link={link} />
+    ) : profile?.runtime === "claude" ? (
       <>
+        {profile.id === CLAUDE_SUBSCRIPTION && settings && <ClaudeAccountsSection link={link} settings={settings} />}
+        {profile.id === GLM && <GlmCredentialSection link={link} credential={list?.find((value) => value.id === profile.credentialId)} onSaved={setCredentials} onCheck={() => reloadCredentials(true)} />}
         <ClaudeCodeSection link={link} />
-        {!profile.custom && profile.id === CLAUDE_SUBSCRIPTION && settings && <ClaudeAccountsSection link={link} settings={settings} />}
       </>
     ) : profile && !profile.custom && profile.runtime === "dsh" ? (
       <DshSection link={link} credentialId={profile.credentialId} />
@@ -79,12 +93,24 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     setMessage(null);
   };
 
+  function openCredentials(profileId: string) {
+    select({ kind: "channel", id: profileId });
+    const provider = channels.find((item) => item.id === profileId);
+    if (provider) {
+      setDialog({ channel: provider, kind: provider.kind, focusKey: true });
+    } else {
+      requestAnimationFrame(() => credentialsTarget.current?.focus());
+    }
+  }
+
   async function refreshModels() {
     setRefreshing(true);
     setResults(null);
     setRefreshError(null);
     try {
       setResults(await call(link, "POST /api/channels/refresh-models"));
+      invalidateProfileChoices();
+      void reloadCredentials().catch(() => undefined);
     } catch (err) {
       setRefreshError(err instanceof HostApiError ? err.message : String(err));
     } finally {
@@ -123,16 +149,20 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
         {refreshError && <span className="form-error" role="alert">{refreshError}</span>}
         {results && (
           <details className="models-refresh-results" open data-testid="models-refresh-results">
-            <summary><span role="status">已获取 {results.filter((result) => result.status === "updated").length}/{results.length} 个渠道的型号</span></summary>
+            <summary><span role="status">上次刷新获取了 {results.filter((result) => result.status === "updated").length}/{results.length} 个渠道的型号</span></summary>
             <ul>
-              {results.map((result) => (
-                <li key={result.profileId}>
-                  <b>{result.label}</b>
-                  <span className={result.status === "failed" ? "form-error" : "settings-hint"}>
-                    {result.status === "updated" ? `${SOURCE_LABEL[result.source]}返回 ${result.count} 个型号` : result.message}
-                  </span>
-                </li>
-              ))}
+              {results.map((result) => {
+                const action = result.status === "updated" ? null : credentialAction(profiles.find((item) => item.id === result.profileId));
+                return (
+                  <li key={result.profileId}>
+                    <b>{result.label}</b>
+                    <span className={result.status === "failed" ? "form-error" : "settings-hint"}>
+                      {result.status === "updated" ? `${SOURCE_LABEL[result.source]}返回 ${result.count} 个型号` : result.message}
+                    </span>
+                    {action && <button type="button" className="link-btn" onClick={() => openCredentials(result.profileId)}>{action}</button>}
+                  </li>
+                );
+              })}
             </ul>
           </details>
         )}
@@ -145,6 +175,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
             channel={channel}
             credentials={list}
             extra={extra}
+            credentialsTarget={credentialsTarget}
             onEdit={(c) => setDialog({ channel: c, kind: c.kind })}
             onRemoved={(c) => {
               setView(null);
@@ -160,6 +191,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
           link={link}
           channel={dialog.channel}
           kind={dialog.kind}
+          focusKey={dialog.focusKey}
           onClose={() => setDialog(null)}
           onSaved={(c, note) => {
             const added = !dialog.channel;

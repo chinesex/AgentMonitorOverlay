@@ -30,8 +30,9 @@ import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import { SystemCredentialError, type CredentialStore } from "../../runtime/credentials.js";
 import type { McpDraft, McpLaunch } from "../../runtime/mcp-launch.js";
-import { readGameProjectSettings } from "../projects/game-project.js";
-import { APPSFLYER_URL, APPSFLYER_REPORT_TOOL, appsFlyerFailure, appsFlyerRead, appsFlyerSpec } from "./appsflyer.js";
+import { readGameProjectSettings, writeGameProjectSettings } from "../projects/game-project.js";
+import { APPSFLYER_URL, APPSFLYER_REPORT_TOOL, appsFlyerApps, appsFlyerFailure, appsFlyerRead, appsFlyerSpec } from "./appsflyer.js";
+import { AppsFlyerOAuth } from "./appsflyer-oauth.js";
 import { FIGMA_DESKTOP_URL, figmaDesktopRead, figmaDesktopSpec, figmaTarget, readDesktopSelection } from "./figma-desktop.js";
 
 export type { McpLaunch };
@@ -77,6 +78,11 @@ interface Candidate {
 const CONFIG_SCOPES = new Set(["user", "project", "local", "sdk", "dynamic"]);
 
 export class McpFeature extends Feature {
+  private readonly appsFlyerOAuth = new AppsFlyerOAuth();
+
+  stopProviderLogins(): void {
+    this.appsFlyerOAuth.close();
+  }
   // ---- 设置 → MCP ------------------------------------------------------------------------------------------------
 
   state(): McpState {
@@ -147,6 +153,7 @@ export class McpFeature extends Feature {
 
   /** A permanently deleted workspace has no way to remove its individual connections later. */
   removeOwnedProject(workspaceId: Id): void {
+    this.appsFlyerOAuth.cancel(workspaceId);
     const all = this.stored();
     const owned = all.filter((s) => s.workspaceId === workspaceId);
     for (const server of owned) this.removeCredential(server);
@@ -170,21 +177,95 @@ export class McpFeature extends Feature {
     return this.project(ws.id);
   }
 
+  private liveMcpProject(workspaceId: Id): Workspace {
+    const workspace = this.projectWorkspace(workspaceId);
+    if (workspace.archivedAt) throw new HostError("read_only", "这个项目已归档");
+    return workspace;
+  }
+
+  private ensureProjectProvider(workspaceId: Id, provider: NonNullable<StudioMcpServer["provider"]>): Id {
+    this.liveMcpProject(workspaceId);
+    const owned = this.stored().filter((server) => server.workspaceId === workspaceId);
+    const existing = owned.find((server) => server.provider === provider);
+    if (existing) {
+      const entry = this.project(workspaceId).entries.find((item) => item.serverId === existing.id);
+      if (!entry?.on) this.setProject(workspaceId, { choices: { [existing.name]: true } });
+      return existing.id;
+    }
+    let name: string = provider;
+    for (let suffix = 2; owned.some((server) => server.name === name); suffix++) name = `${provider}-${suffix}`;
+    return this.create({ name, workspaceId, provider, spec: { type: "http", url: provider === "appsflyer" ? APPSFLYER_URL : FIGMA_DESKTOP_URL } }).id;
+  }
+
+  async connectProjectProvider(workspaceId: Id, provider: unknown): Promise<McpProjectState> {
+    if (provider !== "figma-desktop" && provider !== "appsflyer") throw new HostError("bad_request", "请选择支持直接连接的服务");
+    await this.checkProjectConnection(workspaceId, this.ensureProjectProvider(workspaceId, provider));
+    return this.project(workspaceId);
+  }
+
+  appsFlyerAuthStatus(workspaceId: Id) {
+    this.liveMcpProject(workspaceId);
+    return this.appsFlyerOAuth.status(workspaceId);
+  }
+
+  cancelAppsFlyerAuth(workspaceId: Id) {
+    this.liveMcpProject(workspaceId);
+    return this.appsFlyerOAuth.cancel(workspaceId);
+  }
+
+  startAppsFlyerAuth(workspaceId: Id) {
+    const serverId = this.ensureProjectProvider(workspaceId, "appsflyer");
+    return this.appsFlyerOAuth.start(workspaceId, async (accessToken, signal) => {
+      const authorization = `Bearer ${accessToken}`;
+      await appsFlyerRead(authorization);
+      signal?.throwIfAborted();
+      this.liveMcpProject(workspaceId);
+      const current = this.stored().find((server) => server.id === serverId && server.workspaceId === workspaceId && server.provider === "appsflyer");
+      if (!current) throw new HostError("not_found", "项目连接已经删除，请重新连接");
+      this.update(current.id, { spec: { type: "http", url: APPSFLYER_URL, headers: { Authorization: authorization } } });
+      const saved = this.stored().find((server) => server.id === serverId)!;
+      this.recordProviderStatus(saved, "connected", undefined, [APPSFLYER_REPORT_TOOL]);
+    });
+  }
+
+  async appsFlyerProjects(workspaceId: Id) {
+    this.liveMcpProject(workspaceId);
+    const server = this.stored().find((entry) => entry.workspaceId === workspaceId && entry.provider === "appsflyer");
+    const authorization = server && this.secretsOf(server).headers?.Authorization;
+    if (!authorization) throw new HostError("bad_request", "请先授权 AppsFlyer");
+    try {
+      return await appsFlyerApps(authorization);
+    } catch (error) {
+      throw new HostError("runtime_error", appsFlyerFailure(error).message);
+    }
+  }
+
+  async bindAppsFlyerProject(workspaceId: Id, appId: unknown): Promise<McpProjectState> {
+    if (typeof appId !== "string" || !appId || appId.length > 200) throw new HostError("bad_request", "请选择 AppsFlyer 应用");
+    const apps = await this.appsFlyerProjects(workspaceId);
+    this.liveMcpProject(workspaceId);
+    if (!apps.some((app) => app.id === appId)) throw new HostError("bad_request", "当前 AppsFlyer 账号没有返回这个应用");
+    writeGameProjectSettings(this.store, workspaceId, { ...readGameProjectSettings(this.store, workspaceId), appsFlyerAppId: appId });
+    this.publish({ type: "mcp.changed", workspaceId });
+    return this.project(workspaceId);
+  }
+
   async checkProjectConnection(workspaceId: Id, serverId: Id): Promise<McpProjectCheck> {
     this.projectWorkspace(workspaceId);
     const server = this.stored().find((s) => s.id === serverId && s.workspaceId === workspaceId && s.provider);
     if (!server) throw new HostError("not_found", "这个项目没有可检查的连接");
     if (server.provider === "figma-desktop") {
       try {
-        const { tools } = await figmaDesktopRead();
-        return { status: this.recordProviderStatus(server, "connected", undefined, tools), tools };
+        const { tools, selectionOnly } = await figmaDesktopRead();
+        const detail = selectionOnly ? "桌面服务提供当前选区。请在 Figma 中确认选区后读取。" : undefined;
+        return { status: this.recordProviderStatus(server, "connected", undefined, tools, detail), tools };
       } catch (error) {
         const message = figmaFailure(error);
         return { status: this.recordProviderStatus(server, "failed", message), tools: [] };
       }
     }
     const authorization = this.secretsOf(server).headers?.Authorization;
-    if (!authorization) return { status: this.recordProviderStatus(server, "needs-auth", "请填写 AppsFlyer MCP Token"), tools: [] };
+    if (!authorization) return { status: this.recordProviderStatus(server, "needs-auth", "需要授权 AppsFlyer"), tools: [] };
     try {
       await appsFlyerRead(authorization);
       const tools = [APPSFLYER_REPORT_TOOL];
@@ -199,7 +280,7 @@ export class McpFeature extends Feature {
   async appsFlyer(sessionId: Id, args?: Record<string, unknown>): Promise<unknown> {
     const { server, workspaceId } = this.providerForSession(sessionId, "appsflyer");
     const authorization = this.secretsOf(server).headers?.Authorization;
-    if (!authorization) throw new HostError("bad_request", "请在编辑项目的 MCP 区填写 AppsFlyer MCP Token");
+    if (!authorization) throw new HostError("bad_request", "请在项目的 MCP 页面授权 AppsFlyer");
     const appId = readGameProjectSettings(this.store, workspaceId).appsFlyerAppId;
     if (!appId) throw new HostError("bad_request", "请在项目的游戏工作台填写 AppsFlyer App ID");
     try {
@@ -255,8 +336,8 @@ export class McpFeature extends Feature {
     return { server, workspaceId: workspace.id };
   }
 
-  private recordProviderStatus(server: StoredServer, status: McpServerStatusSeen["status"], error?: string, tools?: string[]): McpServerStatusSeen {
-    const state = { status, at: new Date().toISOString(), ...(error ? { error } : {}), ...(tools ? { tools } : {}) };
+  private recordProviderStatus(server: StoredServer, status: McpServerStatusSeen["status"], error?: string, tools?: string[], detail?: string): McpServerStatusSeen {
+    const state = { status, at: new Date().toISOString(), ...(error ? { error } : {}), ...(tools ? { tools } : {}), ...(detail ? { detail } : {}) };
     if (this.stored().some((s) => s.id === server.id && s.updatedAt === server.updatedAt)) {
       this.setScopedStatus(server, state);
       this.publish({ type: "mcp.changed", workspaceId: server.workspaceId! });

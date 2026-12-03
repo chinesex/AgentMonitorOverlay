@@ -241,6 +241,26 @@ describe("MCP 设置", () => {
     expect(service.mcp.project(beta.id).servers).toEqual([other]);
   });
 
+  it("connects the discovered Figma desktop service idempotently inside the chosen project", async () => {
+    const alpha = store.addWorkspace({ name: "Alpha", path: project });
+    const beta = store.addWorkspace({ name: "Beta", path: join(root, "Beta") });
+    vi.stubGlobal("fetch", async (url: URL | string, init?: RequestInit) => {
+      expect(String(url)).toBe("http://127.0.0.1:3845/mcp");
+      const request = JSON.parse(String(init?.body));
+      if (request.id === undefined) return new Response(null, { status: 202 });
+      const result = request.method === "initialize"
+        ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "Figma", version: "1" } }
+        : { tools: [{ name: "get_design_context", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: request.id, result });
+    });
+    const connected = await service.mcp.connectProjectProvider(alpha.id, "figma-desktop");
+    expect(connected.servers).toEqual([expect.objectContaining({ workspaceId: alpha.id, provider: "figma-desktop" })]);
+    expect(connected.entries).toContainEqual(expect.objectContaining({ provider: "figma-desktop", status: expect.objectContaining({ status: "connected", detail: expect.stringContaining("选区") }) }));
+    const retried = await service.mcp.connectProjectProvider(alpha.id, "figma-desktop");
+    expect(retried.servers?.map((server) => server.id)).toEqual(connected.servers?.map((server) => server.id));
+    expect(service.mcp.project(beta.id).servers).toEqual([]);
+  });
+
   it("routes AppsFlyer queries through the Host for only the caller's bound app and strips provider credentials from results", async () => {
     const alpha = store.addWorkspace({ name: "Alpha", path: project });
     const beta = store.addWorkspace({ name: "Beta", path: join(root, "Beta") });

@@ -12,7 +12,7 @@ const FIGMA_DESKTOP = { type: "http", url: "http://127.0.0.1:3845/mcp" } as cons
 const APPSFLYER_ENDPOINT = "https://mcp.appsflyer.com/auth/mcp";
 
 /** Adding (no server) or editing one of Studio's servers: a name and the pasted JSON. */
-export function ServerForm({ link, server, workspaceId, preset, onDone }: { link: HostLink; server?: StudioMcpServer; workspaceId?: Id; preset?: "figma" | "appsflyer"; onDone(): void }) {
+export function ServerForm({ link, server, workspaceId, preset, onDone, onSaved }: { link: HostLink; server?: StudioMcpServer; workspaceId?: Id; preset?: "figma" | "appsflyer"; onDone(): void; onSaved?(): void }) {
   const appsFlyer = server?.provider === "appsflyer" || preset === "appsflyer";
   const figma = server?.provider === "figma-desktop" || preset === "figma";
   const provider = appsFlyer ? "appsflyer" : figma ? "figma-desktop" : undefined;
@@ -43,6 +43,7 @@ export function ServerForm({ link, server, workspaceId, preset, onDone }: { link
         }
       }
       onDone();
+      onSaved?.();
     } catch (err) {
       setError(err instanceof HostApiError ? err.message : err instanceof SyntaxError ? `JSON 格式不对：${err.message}` : err instanceof Error ? err.message : String(err));
     } finally {
@@ -89,8 +90,8 @@ export function ServerForm({ link, server, workspaceId, preset, onDone }: { link
         <button type="button" className="btn-ghost small" onClick={onDone} disabled={busy}>
           取消
         </button>
-        <button type="button" className="btn-primary small" onClick={() => void save()} disabled={busy || (!provider && !json.trim())} data-testid="mcp-form-save">
-          保存
+        <button type="button" className="btn-primary small" onClick={() => void save()} disabled={busy || (!provider && !json.trim()) || (appsFlyer && !token.trim())} data-testid="mcp-form-save">
+          {onSaved ? "保存并连接" : "保存"}
         </button>
       </div>
     </div>

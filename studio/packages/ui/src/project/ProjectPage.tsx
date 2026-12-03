@@ -104,7 +104,7 @@ function ProjectPage({ workspace, section, link, state, setView }: Pick<ViewCont
             </ul>
           ) : <p className="project-empty" data-testid="project-threads-empty">这个项目还没有会话。</p>
         )}
-        {section === "mcp" && <ProjectMcp link={link} workspace={workspace} />}
+        {section === "mcp" && <ProjectMcp link={link} workspace={workspace} onOpenBindings={() => setView({ kind: "project", workspaceId: workspace.id, section: "settings" })} />}
         {section !== "sessions" && section !== "mcp" && <GameProjectContent link={link} workspace={workspace} section={section} />}
       </div>
 

@@ -5,6 +5,9 @@ import { route, type Route, obj } from "../../http/route.js";
 /** The HTTP routes of this feature (see protocol/src/api.ts for each route's request and response). */
 export function channelsRoutes(service: HostService): Route[] {
   return [
+    route("GET /api/codex/account", () => service.channels.codexAuth("read")),
+    route("POST /api/codex/account/login", () => service.channels.codexAuth("login")),
+    route("DELETE /api/codex/account/login", () => service.channels.codexAuth("cancel")),
     route("GET /api/channels", () => service.channels.list()),
     route("GET /api/claude-code", () => service.channels.claudeCode()),
     route("POST /api/claude-code/check", () => service.channels.checkClaudeCode()),

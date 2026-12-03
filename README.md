@@ -18,8 +18,14 @@ XPlatform 是一个面向游戏策划的桌面工作台。为每个项目绑定�
 
 - **Unity 编辑器出包**：在 Unity 完成 Android 构建，再归档项目目录内的 APK 或 AAB。命令行构建可另外保存可执行文件、参数和环境变量，脚本从 `AMO_BUILD_OUTPUT_DIR` 取得本次产物目录。
 - **市场和表格**：保存语言、回退语言、币种、时区和活动时间。将 Excel 或 Google Sheets 导出为 UTF-8 CSV，即可和工程里的原表对照，也可直接用 JSON。确认后生成候选文件与原表备份。
-- **项目 MCP**：在项目的「MCP」标签绑定连接。在「市场与配置」里填写 AppsFlyer App ID 和 Figma 文件链接。
+- **项目 MCP**：在项目的「MCP」标签直接连接 Figma 桌面和 AppsFlyer，已发现的本机连接可按项目启用。首次连接需要服务商授权，AppsFlyer 授权后可以选择应用。Figma 的项目文件链接在「市场与配置」里绑定。
 - **主题**：顶栏的黑白圆形按钮切换深浅主题，设置里也可以选择跟随系统。
+
+### 模型与渠道
+
+在「设置 → 模型」用浏览器登录内置 GPT 或使用 Claude Code 的账号登录。GLM、DeepSeek 和第三方 API Key 保存到系统凭据库。「一键获取最新型号」会用当前渠道的授权查询型号，并更新会话的模型选择。
+
+添加渠道可选择 OpenAI、Anthropic、OpenRouter、SiliconFlow 或 XD Pool。XD Pool 需要先在 DSH 插件里启用本地网关，再使用网关签发的 Key。它使用 OpenAI Chat Completions，由装有兼容版本的 DSH 运行。
 
 ### 看板：任务和会话
 

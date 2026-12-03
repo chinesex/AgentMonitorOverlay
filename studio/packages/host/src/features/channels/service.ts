@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ChannelBalance, ChannelInput, ChannelModelRefresh, ClaudeCodeStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
+import type { ChannelBalance, ChannelInput, ChannelModelRefresh, ClaudeCodeStatus, CodexAuthStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
 import { askBalance } from "../../runtime/balance.js";
 import { claudeCodeStatus } from "../../runtime/claude/executable.js";
 import { ChannelError, balanceConfig, type ChannelRegistry } from "../../runtime/channels.js";
@@ -10,6 +10,7 @@ import { claudeEndpoint, codexEndpoint } from "../../runtime/endpoints.js";
 import { localClaudeHome } from "../../runtime/claude/claude-login.js";
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
+import type { CodexAuthAction } from "../../runtime/runtime.js";
 
 /**
  * 设置 → 模型 (2026-10-15): the person's own channels (a third-party Claude or Codex endpoint), hiding any channel from
@@ -41,6 +42,10 @@ export class ChannelsFeature extends Feature {
 
   list(): ModelChannel[] {
     return this.registry.list();
+  }
+
+  async codexAuth(action: CodexAuthAction): Promise<CodexAuthStatus> {
+    return this.runtime.codexAuth?.(action) ?? { status: "unavailable", message: "当前 Host 没有可用的 GPT 渠道。" };
   }
 
   /** The Claude Code the Claude channels run on (none in the portable build until the person installs it). */
@@ -157,7 +162,7 @@ export class ChannelsFeature extends Feature {
   }
 
   refreshModels(): Promise<ChannelModelRefresh[]> {
-    this.refreshingModels ??= Promise.all(this.profiles.map((p) => this.refreshModelCatalog(p)))
+    this.refreshingModels ??= this.reloadModelCatalogs()
       .then((results) => {
         if (results.some((result) => result.status === "updated")) this.changed();
         return results;
@@ -166,18 +171,24 @@ export class ChannelsFeature extends Feature {
     return this.refreshingModels;
   }
 
+  private reloadModelCatalogs(): Promise<ChannelModelRefresh[]> {
+    const list = () => Promise.all(this.profiles.map((profile) => this.refreshModelCatalog(profile)));
+    const refreshing = this.options.credentials?.refresh?.();
+    return refreshing ? refreshing.then(list) : list();
+  }
+
   private async refreshModelCatalog(profile: ModelProfile): Promise<ChannelModelRefresh> {
     const { id: profileId, label, runtime } = profile;
     const base = { profileId, label };
     try {
       const source = this.options.channels?.modelSource(profile);
       if (source) {
-        if (!source.key) return { ...base, status: "failed", message: "这个渠道还没有 API Key" };
+        if (!source.key) return { ...base, status: "failed", message: this.options.credentials?.statusError?.() ?? "这个渠道还没有 API Key，请保存后再获取型号" };
         const listed = source.exact ? await listModelsAt([source.url], source.key, source.auth) : await listSiteModels(source.url, source.key, 10_000, source.auth);
         if (!listed.length) return { ...base, status: "failed", message: "型号接口返回了空列表" };
         let ids = listed.slice(0, 199);
         let dshDefault: string | undefined;
-        if (runtime === "dsh") {
+        if (runtime === "dsh" && source.transport !== "openai-completions") {
           // A relay may list unrelated families. DSH runs DeepSeek, and keeps the names manually configured for it.
           ids = [...new Set(listed.map((id) => id.replace(/^deepseek-official\//, "")))].filter((id) => id.length <= 100 && /(^|[/:_-])deepseek[/:_.-]/i.test(id)).slice(0, 30);
           if (!ids.length) return { ...base, status: "unsupported", message: "这个网址的列表里没有可识别的 DeepSeek 型号" };

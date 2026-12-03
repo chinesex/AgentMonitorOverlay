@@ -16,17 +16,17 @@ export const effortLabel = (e: string) => EFFORT_LABELS[e] ?? e;
 const cache = new Map<string, Promise<ProfileChoices>>();
 const CHANGED = "amo:choices-changed";
 let prefsSeen: string | null = null;
-const dropChoices = () => {
+export const invalidateProfileChoices = () => {
   cache.clear();
   window.dispatchEvent(new Event(CHANGED));
 };
 onHostEvent((e) => {
-  if (e.type === "profiles.updated") return dropChoices();
+  if (e.type === "profiles.updated") return invalidateProfileChoices();
   if (e.type !== "settings.updated") return;
   const prefs = JSON.stringify(e.settings.modelPrefs ?? {});
   if (prefs === prefsSeen) return;
   prefsSeen = prefs;
-  dropChoices();
+  invalidateProfileChoices();
 });
 
 // The last answer is also kept per install: asking a CLI can mean starting its app-server (seconds for a cold GPT

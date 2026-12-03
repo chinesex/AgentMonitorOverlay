@@ -67,6 +67,7 @@ export const MCP_SOURCE_LABELS: Record<McpSource, string> = {
 export interface McpServerStatusSeen {
   status: "connected" | "failed" | "needs-auth" | "pending" | "disabled" | string;
   error?: string;
+  detail?: string;
   /** Where Claude Code said it came from (user, project, local, plugin, claudeai…). */
   source?: string;
   tools?: string[];
@@ -119,6 +120,18 @@ export interface McpProjectState {
 export interface McpProjectCheck {
   status: McpServerStatusSeen;
   tools: string[];
+}
+
+export interface McpProviderAuthStatus {
+  status: "idle" | "waiting" | "connected" | "error";
+  authorizationUrl?: string;
+  message?: string;
+}
+
+export interface McpAppsFlyerApp {
+  id: string;
+  name: string;
+  platform?: string;
 }
 
 export interface McpFigmaSelection {
@@ -210,6 +223,12 @@ export interface McpRoutes {
   "DELETE /api/mcp/servers/:id": { req: void; res: { ok: true } };
   "GET /api/mcp/projects/:id": { req: void; res: McpProjectState };
   "PUT /api/mcp/projects/:id": { req: { choices: McpChoices }; res: McpProjectState };
+  "POST /api/mcp/projects/:id/connect": { req: { provider: NonNullable<StudioMcpServer["provider"]> }; res: McpProjectState };
+  "GET /api/mcp/projects/:id/appsflyer/login": { req: void; res: McpProviderAuthStatus };
+  "POST /api/mcp/projects/:id/appsflyer/login": { req: void; res: McpProviderAuthStatus };
+  "DELETE /api/mcp/projects/:id/appsflyer/login": { req: void; res: McpProviderAuthStatus };
+  "GET /api/mcp/projects/:id/appsflyer/apps": { req: void; res: McpAppsFlyerApp[] };
+  "PUT /api/mcp/projects/:id/appsflyer/app": { req: { appId: string }; res: McpProjectState };
   "POST /api/mcp/projects/:id/check": { req: { serverId: Id }; res: McpProjectCheck };
   "POST /api/mcp/projects/:id/figma-selection": { req: { figmaUrl: string }; res: McpFigmaSelection };
   "GET /api/sessions/:id/mcp": { req: void; res: McpSessionState };

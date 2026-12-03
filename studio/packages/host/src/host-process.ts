@@ -402,6 +402,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
         service.teamRelay.stop();
         service.remote.stop();
         service.teamLink.stop();
+        service.mcp.stopProviderLogins();
         const commandsStopped = service.sessions.stopHarnessCommands();
         await finalHttp.close();
         await commandsStopped;

@@ -3,6 +3,7 @@ import type { Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { ProjectMcp } from "../mcp/ProjectMcp.js";
 import { Modal } from "../lib/Modal.js";
+import type { GameProjectSection } from "./GameProjectContent.js";
 import { GameProjectDialog } from "./GameProjectDialog.js";
 
 /**
@@ -10,7 +11,7 @@ import { GameProjectDialog } from "./GameProjectDialog.js";
  * itself is not renamed) and a note on it, which agents read through project_context.
  */
 export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink; workspace: Workspace; onClose(): void }) {
-  const [game, setGame] = useState(false);
+  const [game, setGame] = useState<GameProjectSection | null>(null);
   const [name, setName] = useState(workspace.name);
   const [description, setDescription] = useState(workspace.description ?? "");
   const [busy, setBusy] = useState(false);
@@ -32,12 +33,12 @@ export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink
     }
   }
 
-  if (game) return <GameProjectDialog link={link} workspace={workspace} onClose={() => setGame(false)} />;
+  if (game) return <GameProjectDialog link={link} workspace={workspace} initialSection={game} onClose={() => setGame(null)} />;
 
   return (
     <Modal
       portal
-      backdropClassName="confirm-backdrop"
+      backdropClassName="confirm-backdrop edit-project-backdrop"
       className="confirm-modal edit-project"
       labelledBy="edit-project-title"
       testId="edit-project"
@@ -73,8 +74,8 @@ export function EditProjectDialog({ link, workspace, onClose }: { link: HostLink
           data-testid="edit-project-description"
         />
       </label>
-      <button type="button" className="btn-ghost small" disabled={busy} onClick={() => setGame(true)}>打开游戏工作台</button>
-      <ProjectMcp link={link} workspace={workspace} />
+      <button type="button" className="btn-ghost small" disabled={busy} onClick={() => setGame("build")}>打开游戏工作台</button>
+      <ProjectMcp link={link} workspace={workspace} onOpenBindings={() => setGame("settings")} />
       <div className="edit-project-folder">
         <span className="settings-hint">文件夹</span>
         <code>{workspace.path}</code>

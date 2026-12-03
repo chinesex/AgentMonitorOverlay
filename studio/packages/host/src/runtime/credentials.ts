@@ -7,6 +7,8 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 export interface CredentialReader {
   /** The secret, or null when the entry does not exist. */
   read(credentialId: string): string | null;
+  refresh?(): Promise<void> | void;
+  statusError?(): string | undefined;
 }
 
 /** A reader that can also save and remove entries. */
@@ -20,6 +22,7 @@ export const CREDENTIAL_TARGET_PREFIX = "AgentMonitorOverlay/model-provider/";
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const HELPER_TIMEOUT_MS = 4_000;
 const READ_RETRY_MS = 10_000;
+const WINDOWS_CREDENTIAL_ERROR = "无法访问 Windows 凭据管理器。请确认系统可以运行 PowerShell，并启用了凭据管理器";
 
 export class SystemCredentialError extends Error {}
 
@@ -41,6 +44,7 @@ type CredentialBackend = (action: CredentialAction, id: string, value?: string) 
 class NativeCredentialStore implements CredentialStore {
   private readonly cache = new Map<string, string | null>();
   private retryReadAt = 0;
+  private error: string | undefined;
 
   constructor(private readonly perform: CredentialBackend) {}
 
@@ -52,12 +56,23 @@ class NativeCredentialStore implements CredentialStore {
     try {
       const secret = this.perform("read", id);
       this.cache.set(id, secret);
+      this.error = undefined;
       return secret;
-    } catch {
+    } catch (error) {
       // Settings can ask for many keys at once. Retry later if the store times out or is locked.
       this.retryReadAt = Date.now() + READ_RETRY_MS;
+      this.error = error instanceof SystemCredentialError ? error.message : "无法读取系统凭据";
       return null;
     }
+  }
+
+  refresh(): void {
+    this.cache.clear();
+    this.retryReadAt = 0;
+  }
+
+  statusError(): string | undefined {
+    return this.error;
   }
 
   write(id: string, secret: string): void {
@@ -66,6 +81,7 @@ class NativeCredentialStore implements CredentialStore {
     this.perform("write", id, value);
     this.cache.set(id, value || null);
     this.retryReadAt = 0;
+    this.error = undefined;
   }
 
   remove(id: string): void {
@@ -73,6 +89,7 @@ class NativeCredentialStore implements CredentialStore {
     this.perform("remove", id);
     this.cache.set(id, null);
     this.retryReadAt = 0;
+    this.error = undefined;
   }
 }
 
@@ -164,7 +181,7 @@ function readScript(target: string): string {
       ...CRED_STRUCT,
       '[DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CredReadW(string t, int type, int f, out IntPtr c);',
       '[DllImport("advapi32.dll")] public static extern void CredFree(IntPtr c);',
-      'public static string Read(string t) { IntPtr p; if (!CredReadW(t, 1, 0, out p)) return "";',
+      'public static string Read(string t) { IntPtr p; if (!CredReadW(t, 1, 0, out p)) { if (Marshal.GetLastWin32Error() == 1168) return ""; throw new Exception("CredRead failed"); }',
       "var c = (CRED)Marshal.PtrToStructure(p, typeof(CRED));",
       "var b = new byte[c.CredentialBlobSize]; Marshal.Copy(c.CredentialBlob, b, 0, b.Length);",
       "CredFree(p); return Encoding.UTF8.GetString(b); }",
@@ -183,7 +200,7 @@ function enumerateScript(prefix: string): string {
       '[DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CredEnumerateW(string filter, int flags, out int count, out IntPtr creds);',
       '[DllImport("advapi32.dll")] public static extern void CredFree(IntPtr c);',
       "public static string List(string prefix) { int n; IntPtr list; var sb = new StringBuilder();",
-      'if (!CredEnumerateW(prefix + "*", 0, out n, out list)) return "";',
+      'if (!CredEnumerateW(prefix + "*", 0, out n, out list)) { if (Marshal.GetLastWin32Error() == 1168) return ""; throw new Exception("CredEnumerate failed"); }',
       "for (int i = 0; i < n; i++) {",
       "var c = (CRED)Marshal.PtrToStructure(Marshal.ReadIntPtr(list, i * IntPtr.Size), typeof(CRED));",
       "if (c.Type != 1 || c.TargetName == null || !c.TargetName.StartsWith(prefix)) continue;",
@@ -229,6 +246,8 @@ export class WindowsCredentialReader implements CredentialStore {
   private readonly cache = new Map<string, string | null>();
   /** Every entry is in the cache: one that is not there does not exist. */
   private complete = false;
+  private generation = 0;
+  private error: string | undefined;
 
   /** `prefix` is for tests, which use their own entries. */
   constructor(private readonly prefix = CREDENTIAL_TARGET_PREFIX) {}
@@ -239,9 +258,13 @@ export class WindowsCredentialReader implements CredentialStore {
    */
   async preload(waitMs = 3000): Promise<void> {
     if (process.platform !== "win32") return;
+    const generation = this.generation;
     const loaded = new Promise<void>((resolve) => {
       const child = execFile("powershell", POWERSHELL_ARGS, { encoding: "utf8", windowsHide: true, timeout: 20_000 }, (err, stdout) => {
-        if (!err) this.fill(stdout);
+        if (generation === this.generation) {
+          if (err) this.error = WINDOWS_CREDENTIAL_ERROR;
+          else this.fill(stdout);
+        }
         resolve();
       });
       child.stdin?.on("error", () => undefined);
@@ -250,6 +273,17 @@ export class WindowsCredentialReader implements CredentialStore {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([loaded, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
     clearTimeout(timer);
+  }
+
+  async refresh(): Promise<void> {
+    this.generation++;
+    this.cache.clear();
+    this.complete = false;
+    await this.preload();
+  }
+
+  statusError(): string | undefined {
+    return this.error;
   }
 
   private fill(out: string): void {
@@ -262,6 +296,7 @@ export class WindowsCredentialReader implements CredentialStore {
       this.cache.set(id, secret.length ? secret : null);
     }
     this.complete = true;
+    this.error = undefined;
   }
 
   read(credentialId: string): string | null {
@@ -273,8 +308,10 @@ export class WindowsCredentialReader implements CredentialStore {
       const out = this.powershell(readScript(this.prefix + credentialId)).trim();
       const secret = out.length ? out : null;
       this.cache.set(credentialId, secret);
+      this.error = undefined;
       return secret;
     } catch {
+      this.error = WINDOWS_CREDENTIAL_ERROR;
       return null;
     }
   }
@@ -282,8 +319,10 @@ export class WindowsCredentialReader implements CredentialStore {
   write(credentialId: string, secret: string): void {
     checkId(credentialId);
     if (process.platform !== "win32") throw new Error("the Credential Manager is only available on Windows");
+    if (Buffer.byteLength(secret.trim(), "utf8") > 2560) throw new SystemCredentialError("该凭证超过 Windows 凭据管理器的 2560 字节上限");
     this.powershell(writeScript(this.prefix + credentialId, false), secret);
     this.cache.set(credentialId, secret.trim());
+    this.error = undefined;
   }
 
   remove(credentialId: string): void {
@@ -291,6 +330,7 @@ export class WindowsCredentialReader implements CredentialStore {
     if (process.platform !== "win32") return;
     this.powershell(writeScript(this.prefix + credentialId, true));
     this.cache.set(credentialId, null);
+    this.error = undefined;
   }
 
   private powershell(script: string, secret?: string): string {
@@ -304,7 +344,7 @@ export class WindowsCredentialReader implements CredentialStore {
         ...(secret === undefined ? {} : { env: { ...process.env, [SECRET_ENV]: secret } }),
       });
     } catch {
-      throw new SystemCredentialError("无法访问 Windows 凭据管理器。请确认系统可以运行 PowerShell，并启用了凭据管理器");
+      throw new SystemCredentialError(WINDOWS_CREDENTIAL_ERROR);
     }
   }
 }

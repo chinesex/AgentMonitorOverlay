@@ -5,10 +5,11 @@ import { codexThreadParams, profileGone, type CodexConfig } from "../profiles.js
 import { McpIdentities } from "../../mcp/identity.js";
 import { codexAutoCompactConfig } from "../compact.js";
 import { CODEX_DEFAULT_PERMISSION, codexPermission, codexPermissions } from "../choices.js";
-import { RuntimeBase, STOP_GRACE_MS, type ForkSpec, type RuntimeEvents, type SendOptions } from "../runtime.js";
+import { RuntimeBase, STOP_GRACE_MS, type CodexAuthAction, type ForkSpec, type RuntimeEvents, type SendOptions } from "../runtime.js";
 import { withDelivery } from "../items.js";
 import type { CodexServerHandle } from "./server-manager.js";
 import { codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
+import { CodexLogin } from "./login.js";
 import { CodexAsks } from "./asks.js";
 import { CodexEvents } from "./events.js";
 import { newSessionState, type CodexCore, type SessionState } from "./state.js";
@@ -73,6 +74,17 @@ export class CodexRuntime extends RuntimeBase {
   private readonly skillCache = new Map<string, { at: number; skills: CodexSkill[] }>();
   private readonly asks: CodexAsks;
   private readonly events: CodexEvents;
+  private readonly login = new CodexLogin(
+    async () => {
+      if (!this.options.profiles.some((p) => p.id === "codex-default" && p.runtime === "codex" && !p.custom)) return null;
+      return (await this.handleFor("codex-default")).client;
+    },
+    () => {
+      this.usageCache.delete("codex-default");
+      const profile = this.options.profiles.find((p) => p.id === "codex-default");
+      if (profile) this.modelCache.delete(`${profile.id}|${profile.model ?? ""}`);
+    },
+  );
 
   constructor(private readonly options: CodexRuntimeOptions) {
     super(options.store, "codex", options.now, options.profiles);
@@ -109,6 +121,10 @@ export class CodexRuntime extends RuntimeBase {
   /** Approvals waiting in the session (their request ids). */
   pendingApprovals(sessionId: Id): string[] {
     return this.asks.pendingApprovals(sessionId);
+  }
+
+  codexAuth(action: CodexAuthAction) {
+    return this.login[action]();
   }
 
   // ---- operations -------------------------------------------------------------------------------------------------

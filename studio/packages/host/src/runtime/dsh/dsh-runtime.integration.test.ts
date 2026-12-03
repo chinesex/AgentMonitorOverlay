@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ChannelModelRefresh, CredentialStatus, DshStatus, ModelChannel, ModelProfile, ProfileChoices, Session, SessionItem, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
+import type { ChannelModelRefresh, CredentialStatus, DshStatus, ModelChannel, ModelProfile, ProfileChoices, Session, SessionItem, StateSnapshot, StudioSettings, Task, Workspace } from "@amo-studio/protocol";
 import { fakeAcpAgent, listenInStudioRange, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
 import { startHost, type RunningHost } from "../../host-process.js";
 import { FakeServers } from "../codex/fake-servers.test-support.js";
@@ -90,6 +90,16 @@ afterEach(async () => {
 });
 
 describe("DSH runtime", () => {
+  it("ignores ACP output from a process that has already been released", async () => {
+    const agent = fakeAcpAgent();
+    const host = await boot({ dshAgent: { ...agent, args: [...agent.args, "--late-close-update"] } });
+    const session = await start(host, "normal reply");
+    await idle(host, session.id);
+    const before = replies(await items(host, session.id));
+    await call(host, "PATCH", `/api/sessions/${session.id}/options`, { permission: "read-only" });
+    expect(replies(await items(host, session.id))).toEqual(before);
+  });
+
   it("shows a subagent DSH starts itself as a child session filled from its log, while it runs (2026-11-06)", async () => {
     const host = await boot();
     const s = await start(host, "[[subagent: 1500]]");
@@ -475,6 +485,58 @@ describe("DSH runtime", () => {
       await call(host, "POST", `/api/sessions/${session.id}/messages`, { text: "[[endpoint]]" });
       await until(() => items(host, session.id), (list) => replies(list).length === 2);
       expect(replies(await items(host, session.id)).at(-1)).toContain('model=["deepseek-official","deepseek/deepseek-new"]');
+    } finally {
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
+    }
+  });
+
+  it("discovers a Chat Completions catalog and sends exact wire model IDs through the ACP route", async () => {
+    const secondModel = `@cf/meta/${"expanded-".repeat(20)}test+1`;
+    const seen: Array<{ model?: string; auth: string | undefined }> = [];
+    const relay = createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        seen.push({ auth: req.headers.authorization });
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "openai/gpt-test" }, { id: secondModel }] }));
+      } else if (req.method === "POST" && req.url === "/v1/chat/completions") {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => {
+          const { model } = JSON.parse(body) as { model: string };
+          seen.push({ model, auth: req.headers.authorization });
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: `GATEWAY ${model}` } }] }));
+        });
+      } else res.writeHead(404).end();
+    });
+    const port = await listenInStudioRange(relay);
+    try {
+      const host = await boot();
+      const channel = await call<ModelChannel>(host, "POST", "/api/channels", { kind: "dsh", transport: "openai-completions", label: "模型网关", baseUrl: `http://127.0.0.1:${port}`, key: "fixture-gateway" });
+      expect(channel.transport).toBe("openai-completions");
+      const refreshed = await call<ChannelModelRefresh[]>(host, "POST", "/api/channels/refresh-models");
+      expect(refreshed).toContainEqual(expect.objectContaining({ profileId: channel.id, status: "updated", count: 2 }));
+      const route = `xplatform-${channel.id}`;
+      const qualified = `${route}/${secondModel}`;
+      const choices = await call<ProfileChoices>(host, "GET", `/api/profiles/${channel.id}/choices`);
+      expect(choices.models.map((m) => [m.id, !!m.isDefault])).toEqual([[`${route}/openai/gpt-test`, true], [qualified, false]]);
+      expect(choices.models.every((m) => !m.efforts.length)).toBe(true);
+
+      const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+      const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", { title: "模型网关", workspaceId: ws.id, firstSession: { profileId: channel.id, text: "[[gateway]]" } });
+      await idle(host, session.id);
+      const quickModel = { profileId: channel.id, model: qualified };
+      const settings = await call<StudioSettings>(host, "PUT", "/api/settings", { quickModels: [quickModel], subsessionNotes: [{ ...quickModel, note: "复核" }], modelPrefs: { [channel.id]: { model: qualified } } });
+      expect(settings.quickModels).toEqual([quickModel]);
+      expect(settings.subsessionNotes).toEqual([{ ...quickModel, note: "复核" }]);
+      expect(settings.modelPrefs[channel.id]?.model).toBe(qualified);
+      await call(host, "PATCH", `/api/sessions/${session.id}/options`, { model: qualified });
+      await call(host, "POST", `/api/sessions/${session.id}/messages`, { text: "[[gateway]]", subsessions: [{ ...quickModel, name: "复核" }] });
+      await idle(host, session.id);
+      expect(replies(await items(host, session.id))).toEqual(["GATEWAY openai/gpt-test", `GATEWAY ${secondModel}`]);
+      expect(seen).toEqual([
+        { auth: "Bearer fixture-gateway" },
+        { model: "openai/gpt-test", auth: "Bearer fixture-gateway" },
+        { model: secondModel, auth: "Bearer fixture-gateway" },
+      ]);
     } finally {
       await new Promise<void>((resolve) => relay.close(() => resolve()));
     }

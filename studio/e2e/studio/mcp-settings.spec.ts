@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Session, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
+import type { McpEntry, McpProjectState, Session, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { launchStudio, screenshot, type Studio } from "../support/studio.js";
 
@@ -83,4 +83,57 @@ test("MCP: settings page, a project's .mcp.json, a session's own choice", async 
   await page.getByTestId("switch-mcp").click();
   await page.getByTestId("mcp-manage").click();
   await expect(page.getByRole("dialog", { name: "设置" }).getByRole("tab", { name: "MCP" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("project MCP connects Figma directly and binds an authorized AppsFlyer app", async ({}, info) => {
+  studio = await launchStudio({ env: { CLAUDE_CONFIG_DIR: info.outputPath("claude-home") } });
+  const { app, page } = studio;
+  const workspace = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("direct-mcp") });
+  const base = `/api/mcp/projects/${workspace.id}`;
+  const authorizationUrl = "https://mcp.appsflyer.com/test-authorize";
+  const state: McpProjectState = { workspaceId: workspace.id, loadLocal: true, entries: [] };
+  let approved = false;
+  let pending = false;
+  let requestedApp = "";
+  const makeEntry = (provider: "figma-desktop" | "appsflyer", status: string): McpEntry => ({
+    name: provider, provider, source: "studio", workspaceId: workspace.id, serverId: provider, summary: "", on: true, inherited: true,
+    status: { status, at: new Date(0).toISOString(), ...(provider === "figma-desktop" ? { detail: "仅可读取桌面当前选区" } : {}) },
+  });
+  await page.route(`**${base}`, (route) => route.fulfill({ json: state }));
+  await page.route(`**${base}/connect`, (route) => {
+    const { provider } = route.request().postDataJSON() as { provider: "figma-desktop" | "appsflyer" };
+    state.entries = [...state.entries.filter((entry) => entry.provider !== provider), makeEntry(provider, provider === "figma-desktop" || approved ? "connected" : "needs-auth")];
+    return route.fulfill({ json: state });
+  });
+  await page.route(`**${base}/appsflyer/login`, (route) => {
+    if (approved) {
+      state.entries = [...state.entries.filter((entry) => entry.provider !== "appsflyer"), makeEntry("appsflyer", "connected")];
+      return route.fulfill({ json: { status: "connected" } });
+    }
+    if (route.request().method() === "POST") pending = true;
+    return route.fulfill({ json: pending ? { status: "waiting", authorizationUrl } : { status: "idle" } });
+  });
+  await page.route(`**${base}/appsflyer/apps`, (route) => route.fulfill({ json: [{ id: "com.example.game", name: "测试游戏", platform: "Android" }] }));
+  await page.route(`**${base}/appsflyer/app`, (route) => {
+    requestedApp = (route.request().postDataJSON() as { appId: string }).appId;
+    return route.fulfill({ json: state });
+  });
+
+  await page.getByTestId("scope-ws-direct-mcp").click();
+  await page.getByRole("button", { name: "MCP", exact: true }).click();
+  const mcp = page.getByTestId("edit-project-mcp");
+  await mcp.getByRole("button", { name: "连接 Figma 桌面" }).click({ timeout: 5_000 });
+  await expect(mcp.getByTestId("mcp-provider-figma-desktop")).toContainText("已连接");
+  await expect(mcp.getByTestId("mcp-provider-figma-desktop")).toContainText("仅可读取桌面当前选区");
+  await expect(mcp.getByTestId("mcp-form-json")).toHaveCount(0);
+
+  await mcp.getByRole("button", { name: "连接 AppsFlyer" }).click();
+  await expect(mcp.getByRole("link", { name: "打开授权页" })).toHaveAttribute("href", authorizationUrl);
+  await expect.poll(() => app.evaluate(() => (globalThis as { __amoOpenedUrls?: string[] }).__amoOpenedUrls)).toEqual([authorizationUrl]);
+  approved = true;
+  await mcp.getByRole("combobox", { name: "AppsFlyer 应用" }).selectOption("com.example.game");
+  await mcp.getByRole("button", { name: "绑定应用" }).click();
+  await expect(mcp.getByTestId("mcp-provider-appsflyer")).toContainText("已绑定 com.example.game");
+  expect(requestedApp).toBe("com.example.game");
+  await screenshot(app, "studio", "mcp-project-direct", page);
 });

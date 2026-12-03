@@ -24,6 +24,8 @@ export async function figmaDesktopRead(query?: { target: ReturnType<typeof figma
   return readHttpMcp(FIGMA_DESKTOP_URL, {}, async (client) => {
     const listed = (await client.listTools(undefined, MCP_REQUEST_OPTIONS)).tools;
     const tools = FIGMA_READ_TOOLS.filter((name) => listed.some((t) => t.name === name && Object.hasOwn(t.inputSchema.properties ?? {}, "fileKey")));
+    const selectionOnly = !tools.length && listed.some((tool) => tool.name === "get_design_context");
+    if (!query && selectionOnly) return { tools, selectionOnly };
     if (!tools.length) throw new HostError("runtime_error", "Figma 桌面 MCP 只能读取当前选区，无法限定到项目绑定的文件");
     if (!query) return { tools };
     const tool = listed.find((t) => t.name === query.tool);

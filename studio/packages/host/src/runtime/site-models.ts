@@ -46,6 +46,7 @@ async function readPages(endpoint: string, headers: Record<string, string>, key:
   while (true) {
     // Provider credentials only go to the configured address, including on pagination and HTTP redirects.
     const res = await fetch(url, { headers, signal, redirect: "error" });
+    if (res.status === 401 || res.status === 403) throw new SiteModelError(`渠道未授权读取型号（HTTP ${res.status}），请确认 API Key 和权限`);
     if (!res.ok) throw new SiteModelError(`型号接口返回 HTTP ${res.status}`, [404, 405, 501].includes(res.status));
     const body = await res.json().catch(() => null) as { data?: unknown; models?: unknown; has_more?: boolean; last_id?: string } | null;
     const list = body?.data ?? body?.models;

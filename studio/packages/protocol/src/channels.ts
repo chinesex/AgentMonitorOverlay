@@ -5,8 +5,9 @@ import type { Id, ModelProfile, Timestamp } from "./entities.js";
 // its address, key, and optionally how to ask the site for its balance (the templates CC Switch offers). Every
 // channel, built in or not, can be hidden from the model pickers.
 
-/** `dsh` (2026-10-19): a third-party DeepSeek endpoint run by DeepSeek Harness (its Anthropic-compatible address). */
+/** `dsh` runs a DeepSeek or OpenAI Chat Completions endpoint through DeepSeek Harness. */
 export type ChannelKind = "claude" | "codex" | "dsh";
+export type DshChannelTransport = "openai-completions";
 
 export const CHANNEL_KIND_LABEL: Record<ChannelKind, string> = { claude: "第三方 Claude", codex: "第三方 Codex", dsh: "第三方 DeepSeek" };
 
@@ -57,9 +58,11 @@ export interface ModelChannel {
   baseUrl: string;
   /** The model new sessions start on; null = the CLI's default. */
   model: string | null;
+  /** DSH: an OpenAI Chat Completions gateway. Absent means the existing DeepSeek route. */
+  transport?: DshChannelTransport;
   /**
-   * DSH (2026-10-19): the site's own names for its DeepSeek models (`deepseek/deepseek-v4-pro`), offered instead of
-   * DSH's built-in catalog, whose names a relay may not know; the first is the default when `model` is empty.
+   * DSH: the site's exact model IDs (`deepseek/deepseek-v4-pro`, `openai/model`), offered instead of
+   * DSH's built-in catalog. The first is the default when `model` is empty.
    */
   models?: string[];
   /**
@@ -106,6 +109,8 @@ export interface ChannelInput {
   label?: string;
   baseUrl?: string;
   model?: string | null;
+  /** DSH only. null returns to the DeepSeek route, omission preserves the setting. */
+  transport?: DshChannelTransport | null;
   /** DSH: the site's model names; [] = DSH's built-in ones. */
   models?: string[];
   /** DSH: which of the model names take pictures (only listed ones count). */
@@ -154,10 +159,21 @@ export type ChannelModelRefresh = { profileId: Id; label: string } & (
   | { status: "unsupported" | "failed"; message: string }
 );
 
+/** Account state of the built-in GPT channel's Codex runtime. Codex owns the credentials. */
+export interface CodexAuthStatus {
+  status: "unavailable" | "signed_out" | "connected" | "waiting" | "error";
+  method?: "chatgpt" | "apiKey" | "managed";
+  authorizationUrl?: string;
+  message?: string;
+}
+
 // ---- Host routes (declared here, part of api.ts's HostRoutes) --------------------------------------------------
 
 /** 设置 → 模型 (2026-10-15): the person's own channels, hiding a channel from the pickers, balances. */
 export interface ChannelRoutes {
+  "GET /api/codex/account": { req: void; res: CodexAuthStatus };
+  "POST /api/codex/account/login": { req: void; res: CodexAuthStatus };
+  "DELETE /api/codex/account/login": { req: void; res: CodexAuthStatus };
   "GET /api/channels": { req: void; res: ModelChannel[] };
   "POST /api/channels": { req: ChannelInput; res: ModelChannel };
   "POST /api/channels/refresh-models": { req: void; res: ChannelModelRefresh[] };

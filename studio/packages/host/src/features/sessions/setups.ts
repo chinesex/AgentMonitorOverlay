@@ -1,5 +1,5 @@
 import { MAX_SUBSESSION_SETUPS, SUBSESSION_EXTRA_MAX, SUBSESSION_PERMISSIONS, type Id, type SubsessionSetup } from "@amo-studio/protocol";
-import { HostError } from "../../core/shared.js";
+import { HostError, isDshGatewayModelId } from "../../core/shared.js";
 import type { Store } from "../../store/store.js";
 
 // 子会话设定 (2026-11-05, plans/done/subsession-mention-2026-11-05.md): what the person set up with @ 开子会话… comes with
@@ -19,7 +19,7 @@ export function checkSetups(list: unknown): SubsessionSetup[] {
     const name = typeof o.name === "string" ? o.name.trim().replace(/^@/, "") : "";
     if (!name || name.length > 100) throw new HostError("bad_request", "a sub-session setup needs a name (at most 100 characters)");
     if (typeof o.profileId !== "string" || !o.profileId) throw new HostError("bad_request", "a sub-session setup needs a profileId");
-    const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && o.model.length <= 100 ? o.model : undefined;
+    const model = o.model === null || o.model === undefined || o.model === "" ? null : typeof o.model === "string" && (o.model.length <= 100 || isDshGatewayModelId(o.model)) ? o.model : undefined;
     if (model === undefined) throw new HostError("bad_request", "a sub-session setup's model is a model id or null");
     if (o.effort !== undefined && (typeof o.effort !== "string" || o.effort.length > 40)) throw new HostError("bad_request", "effort must be text, e.g. high");
     if (o.fast !== undefined && typeof o.fast !== "boolean") throw new HostError("bad_request", "fast must be true or false");

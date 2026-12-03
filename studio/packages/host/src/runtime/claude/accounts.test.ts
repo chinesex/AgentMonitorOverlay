@@ -1,10 +1,18 @@
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "@amo-studio/testkit";
 import { Store } from "../../store/store.js";
-import { ClaudeAccounts, linkShared, removeAccountDir } from "./accounts.js";
+import { authStatus, ClaudeAccounts, linkShared, removeAccountDir } from "./accounts.js";
+
+vi.mock("node:child_process", async (load) => {
+  const actual = await load<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+const spawnClaude = vi.mocked<(command: string, args: readonly string[], options: SpawnOptions) => ChildProcess>(spawn);
 
 // Claude 多账号 (2026-11-03): an added account's dir links to the default one, and taking it away never touches what
 // the links point to. Switching itself (with a running session) is in claude-runtime.integration.test.ts.
@@ -24,6 +32,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  spawnClaude.mockReset();
   store.close();
   removeTempDir(root);
 });
@@ -79,17 +88,58 @@ describe("removeAccountDir", () => {
 });
 
 describe("ClaudeAccounts", () => {
+  it("checks the official CLI status after login and allows retrying the same account", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    let loginAttempts = 0;
+    let valid = false;
+    spawnClaude.mockImplementation((_exe, args, options) => {
+      expect(options?.env?.CLAUDE_CONFIG_DIR).toBe(mine);
+      let script: string;
+      if (args?.[1] === "login") {
+        loginAttempts++;
+        valid = loginAttempts > 1;
+        script = "process.exit(0)";
+      } else {
+        expect(args).toEqual(["auth", "status", "--json"]);
+        script = `console.log(JSON.stringify({ loggedIn: ${valid}, email: 'fixture@example.test' }))`;
+      }
+      return actual.spawn(process.execPath, ["-e", script], options);
+    });
+    const accounts = new ClaudeAccounts(store, { defaultDir: mine, defaultExplicit: true, exe: () => "fixture-claude" });
+    try {
+      accounts.login("default");
+      await expect.poll(() => accounts.state().accounts[0]).toMatchObject({ signedIn: false, login: { state: "failed" } });
+      accounts.login("default");
+      await expect.poll(() => accounts.state().accounts[0]).toMatchObject({ signedIn: true, email: "fixture@example.test", login: null });
+      expect(loginAttempts).toBe(2);
+    } finally {
+      accounts.shutdown();
+    }
+  });
+
+  it("leaves unsupported auth status unknown instead of reporting a logout", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    spawnClaude.mockImplementation((_exe, _args, options) => actual.spawn(process.execPath, ["-e", "console.log('{}')"], options));
+    expect(await authStatus("fixture-claude", {})).toBeNull();
+  });
+
   it("starts with the person's own dir only; added accounts sign in before they can be switched to", async () => {
-    signIn(mine);
-    const accounts = new ClaudeAccounts(store, { defaultDir: mine, defaultExplicit: false, root: join(root, "accounts") });
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const signedIn = new Set([mine]);
+    spawnClaude.mockImplementation((_exe, _args, options) => actual.spawn(process.execPath, ["-e", `console.log(JSON.stringify({ loggedIn: ${signedIn.has(options.env?.CLAUDE_CONFIG_DIR ?? "")} }))`], options));
+    const options = { defaultDir: mine, defaultExplicit: true, root: join(root, "accounts"), exe: () => "fixture-claude" };
+    const accounts = new ClaudeAccounts(store, options);
+    await accounts.refresh("default");
     expect(accounts.state()).toMatchObject({ current: "default", accounts: [{ id: "default", isDefault: true, label: "本机默认账号", dir: mine, signedIn: true }], switchBlocked: null });
-    expect(accounts.currentHome()).toEqual({ id: "default", dir: mine, explicit: false });
+    expect(accounts.currentHome()).toEqual({ id: "default", dir: mine, explicit: true });
 
     const id = accounts.add("工作", { signIn: false });
     const dir = join(root, "accounts", id);
+    await accounts.refresh(id);
     expect(accounts.state().accounts[1]).toMatchObject({ id, label: "工作", dir, isDefault: false, signedIn: false, login: null });
     await expect(accounts.switchTo(id)).rejects.toThrow(/还没登录/);
-    signIn(dir);
+    signedIn.add(dir);
+    await accounts.refresh(id);
 
     // The runtime's guard: refused while a session is at work, its idle processes closed first otherwise.
     let blocked: string | null = "有 1 个 Claude 会话正在进行";
@@ -104,7 +154,7 @@ describe("ClaudeAccounts", () => {
     expect(() => accounts.remove("default")).toThrow(/不能删除/);
 
     // Kept across a restart (the Host's settings).
-    expect(new ClaudeAccounts(store, { defaultDir: mine, defaultExplicit: false, root: join(root, "accounts") }).currentId()).toBe(id);
+    expect(new ClaudeAccounts(store, options).currentId()).toBe(id);
     await accounts.switchTo("default");
     accounts.rename(id, "公司");
     expect(accounts.homes().map((h) => [h.label, h.current])).toEqual([

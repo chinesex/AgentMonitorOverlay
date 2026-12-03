@@ -35,6 +35,16 @@ afterEach(async () => {
   store.close();
 });
 
+it("lets a fresh install save the built-in GLM key and reports only its status", () => {
+  credentials.remove("glm-5.2");
+  expect(service.config.credentials().find((item) => item.id === "glm-5.2")).toMatchObject({ saved: false, writable: true });
+  const result = service.config.saveCredential("glm-5.2", "fresh-glm-key");
+  expect(result.find((item) => item.id === "glm-5.2")).toMatchObject({ saved: true, writable: true });
+  expect(JSON.stringify(result)).not.toContain("fresh-glm-key");
+  expect(credentials.read("glm-5.2")).toBe("fresh-glm-key");
+  expect(service.config.removeCredential("glm-5.2").find((item) => item.id === "glm-5.2")).toMatchObject({ saved: false });
+});
+
 it("uses current provider lists and preserves channel settings and preferences", async () => {
   const relay = channels.create({ kind: "codex", label: "中转", model: "existing", baseUrl: "https://relay.example/v1", key: "test-relay-key" });
   service.config.updateSettings({ modelPrefs: { [relay.id]: { model: "new-relay-model", order: ["new-relay-model", "existing"], permission: "full-auto" } } });
@@ -78,10 +88,31 @@ it("drops a catalog fetched for an endpoint edited while the request was in flig
   const relay = channels.create({ kind: "codex", label: "中转", baseUrl: "https://old.example/v1", key: "test-relay-key" });
   let respond!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { respond = resolve; });
-  vi.stubGlobal("fetch", (url: URL | string) => String(url) === planUrl ? Response.json({ data: [{ id: "glm-new" }] }) : pending);
+  let entered!: () => void;
+  const fetching = new Promise<void>((resolve) => { entered = resolve; });
+  vi.stubGlobal("fetch", (url: URL | string) => {
+    if (String(url) === planUrl) return Response.json({ data: [{ id: "glm-new" }] });
+    expect(String(url)).toBe("https://old.example/v1/models");
+    entered();
+    return pending;
+  });
   const refresh = service.channels.refreshModels();
+  await fetching;
   channels.update(relay.id, { baseUrl: "https://new.example/v1" });
   respond(Response.json({ data: [{ id: "old-provider-model" }] }));
   expect(await refresh).toContainEqual(expect.objectContaining({ profileId: relay.id, status: "failed" }));
   expect((await service.config.choices(relay.id)).models.map((m) => m.id)).not.toContain("old-provider-model");
+});
+
+it("reloads the system credential before using a newly saved key to refresh model choices", async () => {
+  const reload = vi.fn(async () => credentials.write("glm-5.2", "new-system-key"));
+  Object.assign(credentials, { refresh: reload });
+  vi.stubGlobal("fetch", (url: URL | string, init?: RequestInit) => {
+    expect(String(url)).toBe(planUrl);
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer new-system-key");
+    return Response.json({ data: [{ id: "glm-next" }] });
+  });
+  expect(await service.channels.refreshModels()).toContainEqual(expect.objectContaining({ profileId: "claude-glm", status: "updated" }));
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect((await service.config.choices("claude-glm")).models.map((model) => model.id)).toContain("glm-next");
 });

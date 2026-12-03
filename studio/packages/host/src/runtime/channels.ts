@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { AMO_CHANNEL_KEYS, CHANNEL_MODELS_MAX, type BalanceConfig, type BalanceTemplate, type ChannelInput, type ChannelKind, type ModelChannel, type ModelOption, type ModelProfile } from "@amo-studio/protocol";
+import { AMO_CHANNEL_KEYS, CHANNEL_MODELS_MAX, type BalanceConfig, type BalanceTemplate, type ChannelInput, type ChannelKind, type DshChannelTransport, type ModelChannel, type ModelOption, type ModelProfile } from "@amo-studio/protocol";
 import type { ClaudeProviderDef } from "./claude/claude-env.js";
 import { CLAUDE_BUILTIN_MODELS, CLAUDE_EFFORTS } from "./choices.js";
 import type { CredentialReader, CredentialStore } from "./credentials.js";
 import type { CodexProviderDef } from "./profiles.js";
 import type { DshProviderDef } from "./dsh/dsh-runtime.js";
+import { dshGatewayRoute, dshGatewayUrl } from "./dsh/gateway.js";
 import { DSH_ACCOUNT_ORIGIN, DSH_IMAGE_MODELS, dshAccountFile, readDshAuth } from "./dsh/install.js";
 import { GLM_MODELS_URL, type ModelListAuth } from "./site-models.js";
 
@@ -32,6 +33,7 @@ export interface ChannelModelSource {
   key: string | null;
   auth: ModelListAuth;
   exact?: true;
+  transport?: DshChannelTransport;
 }
 
 interface StoredChannel {
@@ -40,6 +42,7 @@ interface StoredChannel {
   label: string;
   baseUrl: string;
   model: string | null;
+  transport?: DshChannelTransport;
   /** DSH: the site's own model names. */
   models?: string[];
   /** DSH: which of them take pictures, once the person said so (2026-11-11); absent = DSH_IMAGE_MODELS among them. */
@@ -90,32 +93,44 @@ function httpUrl(value: unknown, what: string): string {
   return v.replace(/\/+$/, "");
 }
 
+function channelTransport(kind: ChannelKind, value: unknown): DshChannelTransport | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (kind === "dsh" && value === "openai-completions") return value;
+  throw new ChannelError("bad_request", "Chat Completions 协议仅适用于 DSH 渠道");
+}
+
+function validateGatewayAddress(channel: StoredChannel): void {
+  if (!channel.transport) return;
+  const url = new URL(channel.baseUrl);
+  if (url.username || url.password || url.search || url.hash) throw new ChannelError("bad_request", "网关网址不能包含用户名、密码、参数或片段");
+}
+
 /** A model id: one word, no spaces. */
-function modelId(value: unknown, what: string): string | null {
+function modelId(value: unknown, what: string, limit = 100): string | null {
   if (value === null || value === undefined) return null;
-  const v = text(value, what, 100, false);
-  if (/\s/.test(v)) throw new ChannelError("bad_request", `${what}不能有空格`);
+  const v = text(value, what, limit, false);
+  if (/[\s\x00-\x1f\x7f]/.test(v)) throw new ChannelError("bad_request", `${what}不能有空格或控制字符`);
   return v || null;
 }
 
 /** Which of a DSH channel's names take pictures: what the person ticked, else the ones DSH's own catalog says. */
 function channelImageModels(c: StoredChannel): string[] {
   const models = c.models ?? [];
-  return c.imageModels ? c.imageModels.filter((m) => models.includes(m)) : models.filter((m) => DSH_IMAGE_MODELS.has(m));
+  return c.imageModels ? c.imageModels.filter((m) => models.includes(m)) : c.transport ? [] : models.filter((m) => DSH_IMAGE_MODELS.has(m));
 }
 
 /** The names of a DSH channel that take pictures, as sent: only the channel's own names count. */
-function imageList(value: unknown, models: readonly string[]): string[] {
-  return modelList(value).filter((m) => models.includes(m));
+function imageList(value: unknown, models: readonly string[], limit?: number): string[] {
+  return modelList(value, limit).filter((m) => models.includes(m));
 }
 
 /** A DSH channel's model names: one word each, no repeats; [] when none. */
-export function modelList(value: unknown): string[] {
+export function modelList(value: unknown, limit?: number): string[] {
   if (value === null || value === undefined) return [];
   if (!Array.isArray(value)) throw new ChannelError("bad_request", "models 要是一组模型名");
   const out: string[] = [];
   for (const v of value) {
-    const m = modelId(v, "模型名");
+    const m = modelId(v, "模型名", limit);
     if (m && !out.includes(m)) out.push(m);
   }
   if (out.length > CHANNEL_MODELS_MAX) throw new ChannelError("bad_request", `模型最多 ${CHANNEL_MODELS_MAX} 个`);
@@ -171,7 +186,7 @@ export interface ChannelRegistryOptions {
   builtins: readonly ModelProfile[];
   codexProviders: Record<string, CodexProviderDef>;
   claudeProviders: Record<string, ClaudeProviderDef>;
-  /** DSH's third-party DeepSeek addresses, by channel id (2026-10-19). */
+  /** DSH's third-party channels, by channel id. */
   dshProviders?: Record<string, DshProviderDef>;
   /** Balance queries of built-in profiles (DeepSeek's own endpoint). */
   builtinBalance?: Record<string, { baseUrl: string; config: BalanceConfig }>;
@@ -214,6 +229,8 @@ export class ChannelRegistry {
   create(input: ChannelInput): ModelChannel {
     const kind = input.kind;
     if (kind !== "claude" && kind !== "codex" && kind !== "dsh") throw new ChannelError("bad_request", "渠道类型只能是 claude、codex 或 dsh");
+    const transport = channelTransport(kind, input.transport);
+    const modelLength = transport ? 199 : undefined;
     let id: string;
     do id = `ch-${randomBytes(4).toString("hex")}`;
     while (this.profiles.some((p) => p.id === id));
@@ -222,18 +239,20 @@ export class ChannelRegistry {
       kind,
       label: text(input.label, "名字", 40),
       baseUrl: httpUrl(input.baseUrl, "网址"),
-      model: modelId(input.model, "模型"),
+      model: modelId(input.model, "模型", modelLength),
       keyFrom: null,
       balance: balanceConfig(input.balance),
       createdAt: new Date().toISOString(),
     };
+    if (transport) channel.transport = transport;
+    validateGatewayAddress(channel);
     if (kind === "claude") {
       channel.smallModel = modelId(input.smallModel, "快速模型");
       channel.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
     if (kind === "dsh") {
-      channel.models = modelList(input.models);
-      if (input.imageModels !== undefined) channel.imageModels = imageList(input.imageModels, channel.models);
+      channel.models = modelList(input.models, modelLength);
+      if (input.imageModels !== undefined) channel.imageModels = imageList(input.imageModels, channel.models, modelLength);
     }
     this.checkLabel(channel.label, id);
     this.applySecrets(channel, input);
@@ -247,20 +266,28 @@ export class ChannelRegistry {
     if (input.kind !== undefined && input.kind !== c.kind) throw new ChannelError("bad_request", "渠道类型建好后不能改；新建一个渠道");
     if (input.label !== undefined) c.label = text(input.label, "名字", 40);
     if (input.baseUrl !== undefined) c.baseUrl = httpUrl(input.baseUrl, "网址");
-    if (input.model !== undefined) c.model = modelId(input.model, "模型");
+    if (input.transport !== undefined) {
+      const transport = channelTransport(c.kind, input.transport);
+      if (transport) c.transport = transport;
+      else delete c.transport;
+    }
+    validateGatewayAddress(c);
+    const modelLength = c.transport ? 199 : undefined;
+    if (input.model !== undefined) c.model = modelId(input.model, "模型", modelLength);
     if (c.kind === "claude") {
       if (input.smallModel !== undefined) c.smallModel = modelId(input.smallModel, "快速模型");
       if (input.claudeAuth !== undefined) c.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
-    if (c.kind === "dsh" && input.models !== undefined) c.models = modelList(input.models);
-    if (c.kind === "dsh" && input.imageModels !== undefined) c.imageModels = imageList(input.imageModels, c.models ?? []);
+    if (c.kind === "dsh" && input.models !== undefined) c.models = modelList(input.models, modelLength);
+    if (c.kind === "dsh" && input.imageModels !== undefined) c.imageModels = imageList(input.imageModels, c.models ?? [], modelLength);
     if (input.balance !== undefined) c.balance = balanceConfig(input.balance);
     this.checkLabel(c.label, id);
     const keyBefore = this.keyOf(before);
     this.applySecrets(c, input);
-    if (c.baseUrl !== before.baseUrl || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore || c.claudeAuth !== before.claudeAuth) this.clearAdvertisedModels(id);
+    const changedEndpoint = c.baseUrl !== before.baseUrl || c.transport !== before.transport || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
+    if (changedEndpoint || c.claudeAuth !== before.claudeAuth) this.clearAdvertisedModels(id);
     this.save(this.stored().map((x) => (x.id === id ? c : x)));
-    const routingChanged = c.baseUrl !== before.baseUrl || c.model !== before.model || String(c.models ?? []) !== String(before.models ?? []) || c.label !== before.label || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
+    const routingChanged = changedEndpoint || c.model !== before.model || String(c.models ?? []) !== String(before.models ?? []) || c.label !== before.label;
     return { channel: this.view(c), routingChanged };
   }
 
@@ -315,6 +342,11 @@ export class ChannelRegistry {
   modelSource(profile: ModelProfile): ChannelModelSource | null {
     if (profile.custom) {
       const c = this.require(profile.id);
+      if (c.transport) {
+        const url = dshGatewayUrl(c.baseUrl);
+        url.pathname += "/models";
+        return { url: url.href, key: this.keyOf(c), auth: "bearer", exact: true, transport: c.transport };
+      }
       return { url: c.baseUrl, key: this.keyOf(c), auth: c.kind === "dsh" ? "compatible" : (c.claudeAuth ?? "bearer") };
     }
     if (profile.id === "claude-glm" && profile.provider === "glm" && this.claudeProviders.glm?.baseUrl === "https://open.bigmodel.cn/api/anthropic") {
@@ -331,7 +363,7 @@ export class ChannelRegistry {
   saveAdvertisedModels(profileId: string, source: ChannelModelSource, catalog: AdvertisedCatalog): void {
     const p = this.profiles.find((x) => x.id === profileId);
     const current = p && this.modelSource(p);
-    if (!current || current.url !== source.url || current.key !== source.key || current.auth !== source.auth) {
+    if (!current || current.url !== source.url || current.key !== source.key || current.auth !== source.auth || current.transport !== source.transport) {
       throw new ChannelError("conflict", "查询时渠道设置有变动，请重新获取");
     }
     const catalogs = this.catalogs();
@@ -443,6 +475,7 @@ export class ChannelRegistry {
       label: c.label,
       baseUrl: c.baseUrl,
       model: c.model,
+      ...(c.transport ? { transport: c.transport } : {}),
       ...(c.kind === "claude" ? { smallModel: c.smallModel ?? null, claudeAuth: c.claudeAuth ?? "bearer" } : {}),
       ...(c.kind === "dsh" ? { models: c.models ?? [], imageModels: channelImageModels(c) } : {}),
       keySaved: !!this.keyOf(c),
@@ -477,15 +510,16 @@ export class ChannelRegistry {
         codexProviders[provider] = { name: c.label, baseUrl: c.baseUrl, wireApi: "responses", envKey: `AMO_${c.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY` };
         next.push({ id: c.id, label: c.label, runtime: "codex", provider, model: c.model, credentialId, ...flags });
       } else if (c.kind === "dsh") {
-        // DSH talks to the channel's address with its key. Its models: the site's own names when the channel lists
-        // them (DSH gets them as its catalog), else DSH's built-in ones; both as `deepseek-official/<name>`.
+        // Keep saved DeepSeek IDs on their old route and give each Chat Completions gateway its own route.
         const catalog = catalogs[c.id];
         const manual = c.models ?? [];
-        const first = c.model ?? manual[0] ?? catalog?.dshDefault;
-        const models = catalog ? [...new Set([...(first ? [first.replace(/^deepseek-official\//, "")] : []), ...manual, ...catalog.ids])] : manual;
-        const images = [...channelImageModels(c), ...models.filter((m) => !manual.includes(m) && DSH_IMAGE_MODELS.has(m))];
-        dshProviders[c.id] = { baseUrl: c.baseUrl, ...(models.length ? { models, imageModels: images } : {}) };
-        const model = first ? dshRouteModel(first) : null;
+        const first = c.model ?? manual[0] ?? (c.transport ? catalog?.ids[0] : catalog?.dshDefault);
+        const models = c.transport
+          ? [...new Set([...(first ? [first] : []), ...manual, ...(catalog?.ids ?? [])])]
+          : catalog ? [...new Set([...(first ? [first.replace(/^deepseek-official\//, "")] : []), ...manual, ...catalog.ids])] : manual;
+        const images = c.transport ? (c.imageModels ?? []) : [...channelImageModels(c), ...models.filter((m) => !manual.includes(m) && DSH_IMAGE_MODELS.has(m))];
+        dshProviders[c.id] = { baseUrl: c.baseUrl, ...(c.transport ? { transport: c.transport } : {}), ...(models.length ? { models, imageModels: images } : {}) };
+        const model = first ? (c.transport ? `${dshGatewayRoute(c.id)}/${first}` : dshRouteModel(first)) : null;
         next.push({ id: c.id, label: c.label, runtime: "dsh", provider: c.id, model, credentialId, ...flags });
       } else {
         claudeProviders[c.id] = {

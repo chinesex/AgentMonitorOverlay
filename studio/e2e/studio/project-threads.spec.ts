@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { HarnessReceipt, Session, SessionItem, StateSnapshot, Workspace } from "@amo-studio/protocol";
 import { forkLatest, launchStudio } from "../support/studio.js";
+import { routeOnce } from "../support/routes.js";
 
 test("opens a project's live conversations, creates a thread there, and returns to its workbench", async ({}, testInfo) => {
   const studio = await launchStudio();
@@ -71,11 +72,11 @@ test("opens a project's live conversations, creates a thread there, and returns 
     await expect(project.getByRole("button", { name: "MCP", exact: true })).toHaveAttribute("aria-current", "page");
 
     // Keep the actual Host's created session and exercise an uncertain receipt at the renderer boundary.
-    await page.route(`**/api/workspaces/${alpha.id}/threads`, async (route) => {
+    await routeOnce(page, (url) => url.pathname === `/api/workspaces/${alpha.id}/threads`, async (route) => {
       const response = await route.fetch();
       const data = await response.json();
       await route.fulfill({ response, json: { ...data, firstTurn: { ...data.firstTurn, status: "uncertain" } } });
-    }, { times: 1 });
+    });
     await project.getByTestId("project-new-thread").click();
     await dialog.getByTestId("new-session-title").fill("首轮待确认");
     await dialog.getByTestId("new-session-text").fill("确认首轮送达状态");

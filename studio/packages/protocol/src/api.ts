@@ -676,8 +676,10 @@ export interface CredentialStatus {
   /** The profiles that use it, e.g. "Claude 订阅". */
   usedBy: string[];
   saved: boolean;
-  /** Only the Claude subscription token can be saved from Studio; API keys come from old AMO's settings. */
+  /** Whether this key can be saved in the current system credential store. */
   writable: boolean;
+  /** An operating-system credential error, with no key values or helper output. */
+  error?: string;
 }
 
 /**

@@ -71,6 +71,19 @@ describe("credentials", () => {
     expect(store.read("probe")).toBeNull();
   });
 
+  it("reports why a keyring lookup failed and refreshes after the keyring is unlocked", async () => {
+    command.mockReturnValueOnce({ status: 1, stdout: "", stderr: "private error from the helper" });
+    const store = createSystemCredentialStore("linux");
+    expect(store.read("probe")).toBeNull();
+    expect(store.statusError?.()).toMatch(/Secret Service/);
+    expect(store.statusError?.()).not.toContain("private error");
+
+    command.mockReturnValueOnce({ status: 0, stdout: "newly-added-key\n", stderr: "" });
+    await store.refresh?.();
+    expect(store.read("probe")).toBe("newly-added-key");
+    expect(store.statusError?.()).toBeUndefined();
+  });
+
   it("uses a stdin-only Keychain write and returns the saved UTF-8 Mac credential", () => {
     const secret = 'demo-key-中文 "quoted"\n' + "x".repeat(4096);
     command.mockReturnValueOnce({ status: 0, stdout: '{"status":0}' });
