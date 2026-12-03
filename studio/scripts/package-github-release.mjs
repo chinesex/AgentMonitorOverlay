@@ -67,24 +67,10 @@ function configureMacBundle(bundle, version) {
   macIcon(join(contents, "Resources"));
 }
 
-function signMacBundle(bundle, arch) {
-  // The official Intel archive has unsigned nested code. Keep the Apple Silicon payload intact where possible.
-  const signNested = arch === "x64";
-  if (process.platform === "darwin") {
-    execFileSync("/usr/bin/codesign", ["--force", ...(signNested ? ["--deep"] : []), "--sign", "-", "--preserve-metadata=entitlements", bundle], { stdio: "inherit" });
-    execFileSync("/usr/bin/codesign", ["--verify", "--strict", bundle], { stdio: "inherit" });
-  } else if (process.env.XPLATFORM_RCODESIGN) {
-    // The Electron framework and its helpers already carry their original signatures.
-    const signer = process.env.XPLATFORM_RCODESIGN;
-    execFileSync(signer, ["sign", ...(signNested ? [] : ["--shallow"]), bundle], { stdio: "inherit" });
-    // rcodesign's verify expects a CMS value, which is empty for an ad-hoc signature.
-    const signature = execFileSync(signer, ["print-signature-info", join(bundle, "Contents", "MacOS", "Electron")], { encoding: "utf8" });
-    if (!/CodeSignatureFlags\([^)]*\bADHOC\b/.test(signature) || !existsSync(join(bundle, "Contents", "_CodeSignature", "CodeResources"))) {
-      throw new Error("rcodesign did not create an ad-hoc bundle signature.");
-    }
-  } else {
-    throw new Error("macOS packaging needs native codesign or XPLATFORM_RCODESIGN pointing to an rcodesign executable.");
-  }
+function signMacBundle(bundle) {
+  // Seal the nested frameworks as well as the outer app after replacing Electron's bundled resources.
+  execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", "--preserve-metadata=entitlements", bundle], { stdio: "inherit" });
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], { stdio: "inherit" });
 }
 
 const LINUX_LAUNCHER = `#!/bin/sh
@@ -159,7 +145,7 @@ function packageRelease(outDir, runtimeRoot, platform, arch) {
       symlinkSync(resources, join(check, "resources"), "junction");
       assertPackageImports(check, APP);
       configureMacBundle(bundle, version);
-      signMacBundle(bundle, arch);
+      signMacBundle(bundle);
     } else {
       assertPackageImports(target, APP);
       const locales = join(target, "locales");
@@ -193,5 +179,6 @@ else {
   const { platform, arch, runtime } = values;
   if (positionals.length !== 1 || !Object.hasOwn(PLATFORM_NAMES, platform) || !["x64", "arm64"].includes(arch) || !runtime) throw new Error(USAGE);
   if (process.platform === "win32" && platform !== "win32") throw new Error("Use macOS or Linux to package Unix file modes and symlinks.");
+  if (platform === "darwin" && process.platform !== "darwin") throw new Error("Use macOS to sign and verify the application bundle with native codesign.");
   packageRelease(resolve(outDir), resolve(runtime), platform, arch);
 }
