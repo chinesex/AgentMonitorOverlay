@@ -128,12 +128,13 @@ export function projectsTools({ service, caller, model }: ToolContext): AmoTool[
       readOnly: false,
       autoApprove: false,
       approvalNote: (args) => {
-        const { workspace, tasks, moving } = service.projects.archiveFacts(projectRef(service, args.workspace).id);
+        const { workspace, tasks, moving, projectThreads } = service.projects.archiveFacts(projectRef(service, args.workspace).id);
         const group = groupOf(workspace.id);
         const listed = tasks.length ? `（${quoted(tasks.slice(0, 5).map((t) => t.title || "未命名任务"))}${tasks.length > 5 ? " 等" : ""}）` : "";
         return [
           `从 Studio 里移除项目「${workspace.name}」（${workspace.path}）：只取消登记，文件夹和里面的文件不动。`,
           `它的 ${tasks.length} 个任务${listed}和这些任务的会话一起归档，可以在 设置 → 数据管理 里恢复。`,
+          ...(projectThreads ? [`该项目的 ${projectThreads} 个会话也会归档。`] : []),
           ...(group ? [`它在项目分组「${group.name}」里，恢复后还在。`] : []),
           ...(moving.length ? [`其中 ${moving.length} 个会话还在运行或等人，Studio 会拒绝这次移除。`] : []),
         ].join("");

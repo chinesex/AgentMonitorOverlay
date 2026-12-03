@@ -174,16 +174,30 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     if (input.workspaceId !== undefined && input.workspaceId !== workspaceId) {
       throw new HostError("bad_request", "会话必须在选定的项目中创建");
     }
+    const workspace = this.requireLiveWorkspace(workspaceId);
+    if (isCommon(workspace)) throw new HostError("bad_request", "请先选择一个项目");
+    const profile = this.requireProfile(input.profileId);
+    if (profile.runtime === "remote") throw new HostError("bad_request", "请选择本机的模型渠道");
     const images = this.firstImages(input);
-    const { text = "", attachments: _attachments, title: givenTitle, ...options } = input;
+    const { text = "", attachments: _attachments, title: givenTitle, subsessions, ...options } = input;
+    if (typeof text !== "string" || text.length > 1_000_000) throw new HostError("bad_request", "会话消息必须是文本，最多 100 万字符");
+    const setups = checkSetups(subsessions);
+    for (const setup of setups) this.requireProfile(setup.profileId);
+    const resumeFrom = this.resumeFrom(input);
+    if (resumeFrom) await this.wrap(() => this.runtime.checkResume?.(profile.id, resumeFrom) ?? Promise.resolve());
     const title = givenTitle?.trim() || text.trim().split("\n")[0]?.slice(0, 60);
-    const { task, session } = await this.createTask({ workspaceId, title: title || "新会话", firstSession: { ...options, ...(title ? { title } : {}) } });
-    const thread = session!;
-    if (!text.trim() && !images.length) return { task, session: thread };
-    const firstTurn = await this.f.sessions.dispatchHarnessCommand(workspaceId, thread.id, {
+    const session = await this.startSession({ taskId: null, topicId: null }, workspace, { ...options, title: title || "新会话" });
+    // An app-server can return the native thread after the person has archived the project.
+    if (this.store.getWorkspace(workspaceId)?.archivedAt) {
+      await this.archiveSessions([session]);
+      throw new HostError("read_only", "项目已归档");
+    }
+    if (setups.length) this.f.sessions.rememberSetups(session.id, setups);
+    if (!text.trim() && !images.length) return { session };
+    const firstTurn = this.f.sessions.admitHarnessCommand(workspaceId, session.id, {
       commandId: newId("cmd"), type: "thread.turn.start", text, attachments: images,
     });
-    return { task, session: this.store.getSession(thread.id) ?? thread, firstTurn };
+    return { session, firstTurn };
   }
 
   /**

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { ClaudeAccountsState, ModelProfile, StateSnapshot } from "@amo-studio/protocol";
+import type { ClaudeAccountsState, ModelOption, ModelProfile, StateSnapshot } from "@amo-studio/protocol";
 import { launchStudio, screenshot, type Studio } from "../support/studio.js";
 
 let studio: Studio | undefined;
@@ -16,14 +16,14 @@ async function openModels(page: Studio["page"]) {
   return dialog;
 }
 
-async function showBuiltInChannel(page: Studio["page"], profile: ModelProfile) {
+async function showBuiltInChannel(page: Studio["page"], profile: ModelProfile, models: () => ModelOption[] = () => []) {
   // Keep the mock Host and CLI setup off the network while exercising the built-in channel's renderer.
   await page.route("**/api/state", async (route) => {
     const response = await route.fetch();
     const state = await response.json() as StateSnapshot;
     await route.fulfill({ response, json: { ...state, profiles: [profile, ...state.profiles] } });
   });
-  await page.route(`**/api/profiles/${profile.id}/choices`, (route) => route.fulfill({ json: { profileId: profile.id, models: [], permissions: [] } }));
+  await page.route(`**/api/profiles/${profile.id}/choices`, (route) => route.fulfill({ json: { profileId: profile.id, models: models(), permissions: [] } }));
   await page.route(`**/api/profiles/${profile.id}/endpoint`, (route) => route.fulfill({ json: null }));
   await page.reload();
 }
@@ -42,7 +42,10 @@ test("GPT refresh recovery opens browser login, cancels, and displays completed 
     return route.fulfill({ json: { status, ...(start ? { authorizationUrl } : {}) } });
   });
   await page.route("**/api/channels/refresh-models", (route) => route.fulfill({ json: [{ profileId: "codex-default", label: "GPT", status: "failed", message: "请先登录 Codex" }] }));
-  await showBuiltInChannel(page, { id: "codex-default", label: "GPT", runtime: "codex", provider: null, model: null });
+  const legacy = { id: "fixture-luna", label: "GPT Luna · Legacy", efforts: [] };
+  const current = { id: "fixture-current", label: "GPT Current", efforts: ["high"], isDefault: true };
+  const other = { id: "fixture-other", label: "GPT Other", efforts: ["high"] };
+  await showBuiltInChannel(page, { id: "codex-default", label: "GPT", runtime: "codex", provider: null, model: null }, () => authorized ? [current, other, legacy] : [legacy]);
 
   const dialog = await openModels(page);
   await dialog.getByTestId("models-nav-quick").click();
@@ -62,7 +65,16 @@ test("GPT refresh recovery opens browser login, cancels, and displays completed 
   await expect(account).toContainText("等待浏览器授权");
   authorized = true;
   await expect(account).toContainText("ChatGPT 已连接");
+  await expect(dialog.getByTestId("model-order-row")).toHaveCount(3);
+  await expect(dialog.getByTestId("model-order")).toContainText(current.label);
+  await expect(dialog.getByTestId("model-order")).toContainText(other.label);
   await screenshot(app, "settings", "codex-account-connected", page);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "+ 新任务" }).click();
+  await page.getByTestId("all-models").click();
+  const picker = page.getByTestId("model-drawer").getByRole("group", { name: "GPT", exact: true });
+  await expect(picker.getByRole("button", { name: current.label })).toBeVisible();
+  await expect(picker.getByRole("button", { name: other.label })).toBeVisible();
 });
 
 test("GLM refresh recovery links to the credential page and saves a masked API key", async ({}, info) => {

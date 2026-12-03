@@ -9,6 +9,8 @@
 
 Windows、macOS 和 Linux 各提供 x64 与 ARM64 的便携包。前往项目首页选择你的系统和架构，并查看启动方式与数据目录。[下载 XPlatform v1.0.0](../README.md#下载)
 
+项目会话工作台从 v1.1.0 开始试用。首次启动会升级会话数据库，测试时可用独立数据目录。[下载项目会话工作台试用版](https://github.com/chinesex/AgentMonitorOverlay/releases/tag/v1.1.0)
+
 ### 本地生成 Windows 便携包
 
 开发者可用 `npm run package:portable` 在 `studio/release/` 下生成以下三个包，再用 `npm run smoke:portable` 验证解压和启动。
@@ -46,6 +48,7 @@ Studio 的首次启动：
 | 想做的事 | 在哪里 |
 |---|---|
 | 登记一个工程 | 左栏「＋ 添加项目」，选择工程目录 |
+| 开始项目会话（v1.1.0） | 左栏「新会话」，选择项目和模型后填写第一条消息。历史会话列在对应项目下 |
 | 归档 Unity 的 Android 包 | 在 Unity 编辑器构建，再到项目的「Android 构建」选择「归档 Unity 编辑器产物」 |
 | 查市场设置、翻译和数值表 | 选择项目，在「市场与配置」维护市场，在「本地化与数值表」校验并导出候选文件 |
 | 接入外部工具 | 项目的「MCP」标签连接 Figma 桌面、授权 AppsFlyer，或启用已发现的连接 |

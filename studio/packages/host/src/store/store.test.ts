@@ -29,6 +29,47 @@ function makeStore(path = ":memory:"): Store {
   return store;
 }
 
+function withLegacyStore<T>(path: string, version: number, seed: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
+    const recordVersion = db.prepare("INSERT INTO schema_migrations VALUES (?, '2026-12-03T00:00:00Z')");
+    MIGRATIONS.slice(0, version).forEach((migration, index) => {
+      if (typeof migration === "string") {
+        db.exec(migration);
+      } else {
+        db.exec("PRAGMA foreign_keys = OFF");
+        db.exec(migration.sql);
+        db.exec("PRAGMA foreign_keys = ON");
+      }
+      recordVersion.run(index + 1);
+    });
+    return seed(db);
+  } finally {
+    db.close();
+  }
+}
+
+function seedLegacySessions(db: DatabaseSync): void {
+  db.exec(`
+    INSERT INTO workspaces (id, name, path, created_at) VALUES
+      ('alpha', 'Alpha', 'C:/sandbox/alpha', '2026-12-01'),
+      ('beta', 'Beta', 'C:/sandbox/beta', '2026-12-01');
+    INSERT INTO tasks (id, title, workspace_id, column_name, created_at, updated_at)
+      VALUES ('task', 'Existing task', 'alpha', 'doing', '2026-12-01', '2026-12-01');
+    INSERT INTO topics (id, title, workspace_ids, created_at, updated_at)
+      VALUES ('topic', 'Existing topic', '["alpha"]', '2026-12-01', '2026-12-01');
+    INSERT INTO sessions (id, task_id, topic_id, parent_id, kind, runtime, profile_id, workspace_id, title, status,
+                          writer, runtime_ref, created_at, updated_at)
+      VALUES ('task-main', 'task', NULL, NULL, 'main', 'codex', 'p', 'alpha', 'Existing task chat',
+              'idle', 'workbench', 'legacy-ref', '2026-12-01', '2026-12-01'),
+             ('task-fork', 'task', NULL, 'task-main', 'fork', 'codex', 'p', 'alpha', 'Existing fork',
+              'idle', 'archived', NULL, '2026-12-01', '2026-12-01'),
+             ('topic-main', NULL, 'topic', NULL, 'main', 'codex', 'p', 'alpha', 'Existing topic chat',
+              'idle', 'workbench', NULL, '2026-12-01', '2026-12-01');
+  `);
+}
+
 function seed(store: Store) {
   const ws = store.addWorkspace({ path: "C:/sandbox/alpha", name: "alpha" });
   const task = store.createTask({ title: "Retry", workspaceId: ws.id });
@@ -43,29 +84,89 @@ function seed(store: Store) {
 describe("Store", () => {
   it("applies migrations once", () => {
     const path = tempDbPath();
-    expect(makeStore(path).schemaVersion()).toBe(29);
+    expect(makeStore(path).schemaVersion()).toBe(31);
     open.pop()!.close();
-    expect(makeStore(path).schemaVersion()).toBe(29);
+    expect(makeStore(path).schemaVersion()).toBe(31);
   });
 
   it("indexes existing pending approvals on upgrade and removes them from the index when resolved", () => {
     const path = tempDbPath();
-    const previous = makeStore(path);
-    previous.db.exec("DROP INDEX IF EXISTS items_pending_questions_and_approvals; DELETE FROM schema_migrations WHERE version = 29;");
-    expect(previous.schemaVersion()).toBe(28);
-    const { main, other } = seed(previous);
-    const input = { sessionId: main.id, createdAt: "2026-12-03T00:00:00.000Z", type: "approval", approvalId: "a", kind: "command", summary: "npm test" } as const;
-    const pending = previous.appendItem({ ...input, id: "pending", state: "pending" });
-    previous.appendItem({ ...input, id: "resolved", state: "accepted" });
-    previous.appendItem({ ...input, id: "other-session", sessionId: other.id, state: "pending" });
-    open.pop()!.close();
+    const input = { sessionId: "task-main", createdAt: "2026-12-03T00:00:00.000Z", type: "approval", approvalId: "a", kind: "command", summary: "npm test" } as const;
+    const pending = { ...input, id: "pending", seq: 1, state: "pending" } as const;
+    withLegacyStore(path, 28, (db) => {
+      seedLegacySessions(db);
+      const insert = db.prepare("INSERT INTO items (session_id, seq, id, type, created_at, body) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const { seq, ...body } of [
+        pending,
+        { ...input, id: "resolved", seq: 2, state: "accepted" },
+        { ...input, id: "other-session", sessionId: "topic-main", seq: 1, state: "pending" },
+      ]) {
+        insert.run(body.sessionId, seq, body.id, body.type, body.createdAt, JSON.stringify(body));
+      }
+    });
 
     const upgraded = makeStore(path);
-    expect(upgraded.schemaVersion()).toBe(29);
-    expect(upgraded.listPendingQuestionsAndApprovals(main.id, 3)).toEqual([pending]);
-    expect(upgraded.listPendingQuestionsAndApprovals(main.id, pending.seq)).toEqual([]);
+    expect(upgraded.listPendingQuestionsAndApprovals(input.sessionId, 3)).toEqual([pending]);
+    expect(upgraded.listPendingQuestionsAndApprovals(input.sessionId, pending.seq)).toEqual([]);
     upgraded.replaceItem({ ...input, id: pending.id, seq: pending.seq, state: "accepted" });
-    expect(upgraded.listPendingQuestionsAndApprovals(main.id, 3)).toEqual([]);
+    expect(upgraded.listPendingQuestionsAndApprovals(input.sessionId, 3)).toEqual([]);
+  });
+
+  it("upgrades v29 without changing legacy sessions or receipts and reopens project-owned sessions", () => {
+    const path = tempDbPath();
+    const legacyMessage = { id: "item", sessionId: "task-fork", createdAt: "2026-12-01", type: "user", text: "Persist me" };
+    const insertReceipt = `INSERT INTO harness_commands
+      (command_id, command_type, workspace_id, session_id, provider, profile_id, fingerprint, status, mode)
+      VALUES (?, 'thread.turn.start', 'alpha', ?, 'codex', 'p', 'fingerprint', 'accepted', 'start')`;
+    const readSessions = "SELECT rowid, * FROM sessions ORDER BY rowid";
+    const before = withLegacyStore(path, 29, (db) => {
+      seedLegacySessions(db);
+      db.exec(`
+        UPDATE sessions
+        SET archived_at = '2026-12-02', options = '{"model":"legacy"}', wake = '{"loop":{"at":"2026-12-04"}}',
+            started_by = 'task-main', report_to = 'task-main', ended_at = '2026-12-01',
+            fork_of = '{"sessionId":"task-main","turn":1}', rank = 1.5
+        WHERE id = 'task-fork';
+      `);
+      db.prepare("INSERT INTO items VALUES (?, 1, ?, 'user', ?, ?)").run(
+        legacyMessage.sessionId, legacyMessage.id, legacyMessage.createdAt, JSON.stringify(legacyMessage),
+      );
+      db.prepare(insertReceipt).run("old-command", "task-main");
+      return {
+        sessions: db.prepare(readSessions).all(),
+        receipts: db.prepare("SELECT * FROM harness_commands").all(),
+      };
+    });
+
+    const store = makeStore(path);
+    expect(store.schemaVersion()).toBe(31);
+    expect(store.db.prepare(readSessions).all()).toEqual(before.sessions);
+    const migratedReceipts = before.receipts.map((receipt) => ({ ...receipt, failed_draft_text: null }));
+    expect(store.db.prepare("SELECT * FROM harness_commands").all()).toEqual(migratedReceipts);
+    expect(store.listItems("task-fork")).toEqual([{ ...legacyMessage, seq: 1 }]);
+    expect(store.findSessionByRuntimeRef("codex", "legacy-ref")?.id).toBe("task-main");
+
+    const input = { taskId: null, topicId: null, parentId: null, kind: "main", runtime: "codex", profileId: "p",
+      workspaceId: "alpha", title: "Project chat", status: "idle", writer: "workbench", runtimeRef: null } as const;
+    const project = store.createSession(input);
+    const fork = store.createSession({ ...input, kind: "fork", parentId: project.id });
+    store.createSession({ ...input, workspaceId: "beta" });
+    expect(store.archiveSubtree(project.id).map((session) => session.id)).toEqual([project.id, fork.id]);
+    expect(() => store.createSession({ ...input, taskId: "task", topicId: "topic" })).toThrow(/CHECK constraint failed/);
+    expect(() => store.createSession({ ...input, workspaceId: "missing" })).toThrow(/FOREIGN KEY constraint failed/);
+    expect(() => store.createSession({ ...input, runtimeRef: "legacy-ref" })).toThrow(/UNIQUE constraint failed/);
+    store.db.prepare(insertReceipt).run("new-command", project.id);
+    open.pop()!.close();
+
+    const reopened = makeStore(path);
+    expect(reopened.listProjectSessions("alpha").map((session) => session.id)).toEqual([project.id, fork.id]);
+    expect(reopened.listSessions({ taskId: "task" }).map((session) => session.id)).toEqual(["task-fork", "task-main"]);
+    expect(reopened.listSessions({ topicId: "topic" }).map((session) => session.id)).toEqual(["topic-main"]);
+    expect(reopened.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(() => reopened.db.prepare(insertReceipt).run("bad-command", "missing")).toThrow(/FOREIGN KEY constraint failed/);
+    reopened.db.prepare("DELETE FROM sessions WHERE id = ?").run(fork.id);
+    reopened.db.prepare("DELETE FROM sessions WHERE id = ?").run(project.id);
+    expect(reopened.db.prepare("SELECT * FROM harness_commands").all()).toEqual(migratedReceipts);
   });
 
   it("refuses data a newer Studio migrated, says so for the person, and leaves the file alone (2026-10-28)", () => {

@@ -275,9 +275,19 @@ export class Store extends DocumentStore {
     return (rows as Row[]).map(toSession);
   }
 
+  /** Sessions owned directly by this project. */
+  listProjectSessions(workspaceId: Id): Session[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM sessions WHERE workspace_id = ? AND task_id IS NULL AND topic_id IS NULL ORDER BY created_at, id",
+    ).all(workspaceId);
+    return (rows as Row[]).map(toSession);
+  }
+
   /** The sessions sharing this session's owner. */
   private ownerSessions(s: Session): Session[] {
-    return s.taskId ? this.listSessions({ taskId: s.taskId }) : this.listSessions({ topicId: s.topicId! });
+    if (s.taskId) return this.listSessions({ taskId: s.taskId });
+    if (s.topicId) return this.listSessions({ topicId: s.topicId });
+    return this.listProjectSessions(s.workspaceId);
   }
 
   /**

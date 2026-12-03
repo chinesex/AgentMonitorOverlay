@@ -334,7 +334,7 @@ export interface NewSessionInput {
   profileId: Id;
   workspaceId: Id;
   title: string;
-  runtimeRef: string;
+  runtimeRef: string | null;
   options?: SessionOptions;
 }
 
@@ -375,14 +375,14 @@ export abstract class RuntimeBase extends EventEmitter<RuntimeEvents> {
 
   /**
    * The session, when it can take a message: not archived, not handed to a terminal (Claude's 在终端打开), its model
-   * channel still there (profileGone says why not), started in its runtime.
+   * channel still there (profileGone says why not). Project runtimes can opt in to sending before a provider is bound.
    */
-  protected writable(id: Id): Session {
+  protected writable(id: Id, allowProjectDraft = false): Session {
     const s = this.requireSession(id);
     if (s.archivedAt || s.writer === "archived") throw Object.assign(new Error("这个会话已归档，不能再发消息"), { code: "read_only" });
     if (s.writer === "terminal-handoff") throw Object.assign(new Error("这个会话交给终端了（在终端打开）：收回到 Studio 后才能在这里发消息"), { code: "read_only" });
     if (!this.knownProfiles.some((p) => p.id === s.profileId)) throw profileGone(s.profileId);
-    if (!s.runtimeRef) throw new Error(`session ${id} has no ${this.runtimeName} session yet`);
+    if (!s.runtimeRef && !(allowProjectDraft && s.taskId === null && s.topicId === null && s.kind === "main")) throw new Error(`session ${id} has no ${this.runtimeName} session yet`);
     return s;
   }
 

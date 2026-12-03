@@ -8,10 +8,11 @@ import { CODEX_DEFAULT_PERMISSION, codexPermission, codexPermissions } from "../
 import { RuntimeBase, STOP_GRACE_MS, type CodexAuthAction, type ForkSpec, type RuntimeEvents, type SendOptions } from "../runtime.js";
 import { withDelivery } from "../items.js";
 import type { CodexServerHandle } from "./server-manager.js";
-import { codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
+import { codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
 import { CodexLogin } from "./login.js";
 import { CodexAsks } from "./asks.js";
 import { CodexEvents } from "./events.js";
+import { listCodexModels, waitForCodexCatalog } from "./model-catalog.js";
 import { newSessionState, type CodexCore, type SessionState } from "./state.js";
 import { mcpSkippedNotice } from "../mcp-launch.js";
 
@@ -57,6 +58,8 @@ export interface CodexRuntimeOptions {
    */
   roleInstructions?: (draft: { taskId: Id | null; topicId: Id | null; workspaceId: Id }) => string | undefined;
   roleGiven?: (sessionId: Id) => void;
+  /** The built-in GPT channel's account or its advertised model access changed. */
+  accountChanged?: () => void;
   /** What an AMO tool call the person is asked to approve would change (AmoTool.approvalNote), for the card. */
   approvalNote?: (sessionId: Id, toolName: string, args: Record<string, unknown>) => string | undefined;
 }
@@ -66,10 +69,13 @@ export type CodexRuntimeEvents = RuntimeEvents;
 
 export class CodexRuntime extends RuntimeBase {
   private readonly state = new Map<Id, SessionState>();
+  private readonly openingThreads = new Map<Id, Promise<{ session: Session; handle: CodexServerHandle }>>();
   private readonly attached = new WeakSet<CodexServerHandle["client"]>();
   private readonly usageCache = new Map<Id, AccountUsage>();
   private readonly modelCache = new Map<Id, { at: number; models: ModelOption[] }>();
   private readonly listingModels = new Map<string, Promise<ModelOption[]>>();
+  private readonly checkedCatalogs = new WeakMap<CodexServerHandle["client"], number>();
+  private accountChangedAt = 0;
   /** skills/list per profile and folder. */
   private readonly skillCache = new Map<string, { at: number; skills: CodexSkill[] }>();
   private readonly asks: CodexAsks;
@@ -79,11 +85,7 @@ export class CodexRuntime extends RuntimeBase {
       if (!this.options.profiles.some((p) => p.id === "codex-default" && p.runtime === "codex" && !p.custom)) return null;
       return (await this.handleFor("codex-default")).client;
     },
-    () => {
-      this.usageCache.delete("codex-default");
-      const profile = this.options.profiles.find((p) => p.id === "codex-default");
-      if (profile) this.modelCache.delete(`${profile.id}|${profile.model ?? ""}`);
-    },
+    () => this.invalidateAccount(),
   );
 
   constructor(private readonly options: CodexRuntimeOptions) {
@@ -129,39 +131,85 @@ export class CodexRuntime extends RuntimeBase {
 
   // ---- operations -------------------------------------------------------------------------------------------------
 
-  /** Creates a main session in a task and starts its Codex thread; sends `text` as the first turn when given. */
+  /** A project session has an application ID before Codex opens a thread. Task and topic sessions open as before. */
   async startSession(input: { taskId: Id | null; topicId: Id | null; profileId: Id; workspace: Workspace; title?: string; text?: string; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
-    const handle = await this.handleFor(profile.id);
-    const token = this.options.identities?.issue();
     const options = input.options ?? {};
-    const developerInstructions = token ? this.options.roleInstructions?.({ taskId: input.taskId, topicId: input.topicId, workspaceId: input.workspace.id }) : undefined;
-    const started = await handle.client.request("thread/start", {
-      cwd: input.workspace.path,
-      ...this.permissions(options),
-      ...this.threadParams(profile, token),
-      ...(options.model ? { model: options.model } : {}),
-      ...(developerInstructions ? { developerInstructions } : {}),
-    });
-    const existing = this.findByThread(started.thread.id);
-    const session = existing ?? this.createSession({
+    const draft = {
       taskId: input.taskId,
       topicId: input.topicId,
       parentId: null,
-      kind: "main",
+      kind: "main" as const,
       profileId: profile.id,
       workspaceId: input.workspace.id,
       title: input.title ?? "",
-      runtimeRef: started.thread.id,
       options,
-    });
-    if (token) this.options.identities!.bind(token, session.id);
-    if (developerInstructions) this.options.roleGiven?.(session.id);
-    // MCP servers that are on but Codex cannot take (SSE) are left out of its config: say so instead of nothing (2026-11-09).
-    const skipped = existing ? [] : (this.options.servers.unsupportedMcp?.() ?? []);
-    if (skipped.length) this.appendItem(session.id, { type: "notice", level: "warning", message: mcpSkippedNotice(skipped, "Codex") });
+    };
+    let session: Session;
+    if (input.taskId === null && input.topicId === null) {
+      session = this.createSession({ ...draft, runtimeRef: null });
+    } else {
+      const handle = await this.handleFor(profile.id);
+      const token = this.options.identities?.issue();
+      const { ref, roleGiven } = await this.openThread(handle, profile, input.workspace, draft, token);
+      const existing = this.findByThread(ref);
+      session = existing ?? this.createSession({ ...draft, runtimeRef: ref });
+      if (token) this.options.identities!.bind(token, session.id);
+      if (roleGiven) this.options.roleGiven?.(session.id);
+      if (!existing) this.tellSkippedMcp(session.id);
+    }
     if (input.text) await this.sendMessage(session.id, input.text);
     return this.store.getSession(session.id)!;
+  }
+
+  private async openThread(handle: CodexServerHandle, profile: ModelProfile, workspace: Workspace, draft: Pick<Session, "taskId" | "topicId" | "options">, token: string | undefined): Promise<{ ref: string; roleGiven: boolean }> {
+    const developerInstructions = token ? this.options.roleInstructions?.({ taskId: draft.taskId, topicId: draft.topicId, workspaceId: workspace.id }) : undefined;
+    const { thread } = await handle.client.request("thread/start", {
+      cwd: workspace.path,
+      ...this.permissions(draft.options),
+      ...this.threadParams(profile, token),
+      ...(draft.options.model ? { model: draft.options.model } : {}),
+      ...(developerInstructions ? { developerInstructions } : {}),
+    });
+    return { ref: thread.id, roleGiven: !!developerInstructions };
+  }
+
+  private tellSkippedMcp(sessionId: Id): void {
+    const skipped = this.options.servers.unsupportedMcp?.() ?? [];
+    if (skipped.length) this.appendItem(sessionId, { type: "notice", level: "warning", message: mcpSkippedNotice(skipped, "Codex") });
+  }
+
+  /** Bind once when the first turn needs a thread, including when requests arrive during the same startup. */
+  private async threadForTurn(sessionId: Id): Promise<{ session: Session; handle: CodexServerHandle }> {
+    const session = this.writable(sessionId, true);
+    if (session.runtimeRef) {
+      const handle = await this.handleFor(session.profileId);
+      return { session: this.writable(sessionId), handle };
+    }
+    const pending = this.openingThreads.get(sessionId);
+    if (pending) return pending;
+    const opening = (async () => {
+      const profile = this.profile(session.profileId);
+      const handle = await this.handleFor(profile.id);
+      const draft = this.writable(sessionId, true);
+      const workspace = this.store.getWorkspace(draft.workspaceId);
+      if (!workspace) throw Object.assign(new Error("找不到项目文件夹"), { code: "not_found" });
+      const token = this.options.identities?.tokenFor(sessionId);
+      const { ref, roleGiven } = await this.openThread(handle, profile, workspace, draft, token);
+      // An archive can finish while Codex is opening the thread. Do not turn it into an untracked active conversation.
+      try {
+        this.writable(sessionId, true);
+      } catch (err) {
+        await handle.client.request("thread/archive", { threadId: ref }).catch((failure: unknown) => this.emit("log", `thread/archive failed for ${sessionId}: ${String(failure)}`));
+        throw err;
+      }
+      const linked = this.updateSession(sessionId, { runtimeRef: ref });
+      if (roleGiven) this.options.roleGiven?.(sessionId);
+      this.tellSkippedMcp(sessionId);
+      return { session: linked, handle };
+    })().finally(() => this.openingThreads.delete(sessionId));
+    this.openingThreads.set(sessionId, opening);
+    return opening;
   }
 
   /**
@@ -175,8 +223,7 @@ export class CodexRuntime extends RuntimeBase {
 
   /** `extra`: more input (a skill); `again`: the row of a message sent again (重新发送), reused instead of a new one. */
   private async send(sessionId: Id, text: string, images: readonly Attachment[], extra: readonly codex.v2.UserInput[], options: SendOptions = {}, again?: Id): Promise<{ mode: "start" | "steer" }> {
-    const session = this.writable(sessionId);
-    const handle = await this.handleFor(session.profileId);
+    const { session, handle } = await this.threadForTurn(sessionId);
     const st = this.sessionState(sessionId);
     const input: codex.v2.UserInput[] = [...(text ? [{ type: "text" as const, text, text_elements: [] }] : []), ...images.map((a) => ({ type: "localImage" as const, path: a.path })), ...extra];
     if (!session.title) this.updateSession(sessionId, { title: (text || "图片").slice(0, 60) });
@@ -238,7 +285,7 @@ export class CodexRuntime extends RuntimeBase {
    * read go on as the next turn (afterTurn).
    */
   async sendNow(sessionId: Id, itemId: Id): Promise<void> {
-    const session = this.writable(sessionId);
+    const session = this.writable(sessionId, true);
     const st = this.sessionState(sessionId);
     const waiting = [...st.sent.values()].some((m) => m.itemId === itemId && m.kind === "steer");
     if (!waiting || !st.activeTurnId || !session.runtimeRef) return;
@@ -248,7 +295,7 @@ export class CodexRuntime extends RuntimeBase {
 
   /** 重新发送 (2026-11-02): a message Codex never read goes again, as the same row; also a held one of Studio's inbox. */
   async resend(sessionId: Id, itemId: Id, images: readonly Attachment[] = [], options: SendOptions = {}): Promise<{ mode: "start" | "steer" }> {
-    this.writable(sessionId);
+    this.writable(sessionId, true);
     const item = this.store.getItem(itemId);
     if (item?.type !== "user" || item.sessionId !== sessionId) throw Object.assign(new Error(`message ${itemId} not found`), { code: "not_found" });
     if (item.delivery !== "unsent" && item.delivery !== "held") return { mode: this.sessionState(sessionId).activeTurnId ? "steer" : "start" };
@@ -318,7 +365,8 @@ export class CodexRuntime extends RuntimeBase {
     if (refresh) {
       try {
         const handle = await this.handleFor(profileId);
-        const read = async () => (await handle.client.request("account/rateLimits/read", { excludeResetCreditDetails: true })) as unknown as GetAccountRateLimitsResponse;
+        // Older app-servers define this as a unit request. Newer versions also accept omitted params.
+        const read = async () => (await handle.client.request("account/rateLimits/read", undefined)) as unknown as GetAccountRateLimitsResponse;
         let r: GetAccountRateLimitsResponse;
         try {
           r = await read();
@@ -376,25 +424,42 @@ export class CodexRuntime extends RuntimeBase {
     if (!asking) {
       asking = (async () => {
         const handle = await this.handleFor(profile.id);
-        const models: ModelOption[] = [];
-        const cursors = new Set<string>();
-        let cursor: string | null = null;
-        do {
-          const r: { data: CodexModel[]; nextCursor?: string | null } = (await handle.client.request("model/list", { includeHidden: false, cursor })) as unknown as { data: CodexModel[]; nextCursor?: string | null };
-          models.push(...r.data.map((m) => toModelOption(m, profile)));
-          cursor = r.nextCursor ?? null;
-          if (cursor && (cursors.has(cursor) || cursors.size === 20)) throw new Error("Codex 返回了无效的型号分页信息");
-          if (cursor) cursors.add(cursor);
-        } while (cursor);
+        const models = await this.readModelCatalog(handle, profile);
+        if (this.listingModels.get(cacheKey) !== asking) return this.listModels(profile, cacheKey);
         if (!models.length) throw new Error("Codex 没有返回型号");
         // A profile pinned to a model the list does not show (hidden, or a custom catalog) still offers it.
         if (profile.model && !models.some((m) => m.id === profile.model)) models.unshift({ id: profile.model, label: profile.model, efforts: [], isDefault: true });
         this.modelCache.set(cacheKey, { at: Date.now(), models });
         return models;
-      })().finally(() => this.listingModels.delete(cacheKey));
+      })().finally(() => {
+        if (this.listingModels.get(cacheKey) === asking) this.listingModels.delete(cacheKey);
+      });
       this.listingModels.set(cacheKey, asking);
     }
     return asking;
+  }
+
+  private async readModelCatalog(handle: CodexServerHandle, profile: ModelProfile): Promise<ModelOption[]> {
+    if (profile.id !== "codex-default" || profile.provider !== null) return listCodexModels(handle.client, profile);
+    const status = await handle.client.request("account/read", {}, { timeoutMs: 5_000 });
+    if (!status.account && status.requiresOpenaiAuth) throw new Error("请先登录 Codex，再获取 GPT 型号");
+    const models = await listCodexModels(handle.client, profile);
+    if (status.account?.type !== "chatgpt" || !handle.modelCatalog) return models;
+    const since = Math.max(handle.modelCatalog.spawnedAt, this.accountChangedAt);
+    if ((this.checkedCatalogs.get(handle.client) ?? 0) >= since) return models;
+    if (await waitForCodexCatalog(handle.modelCatalog.cacheFile, since)) this.checkedCatalogs.set(handle.client, since);
+    // Older binaries may update the in-memory catalog without writing this cache file.
+    // Explicit refreshes can check again until a native cache refresh is confirmed.
+    return listCodexModels(handle.client, profile);
+  }
+
+  private invalidateAccount(): void {
+    this.accountChangedAt = Date.now();
+    this.usageCache.delete("codex-default");
+    for (const cache of [this.modelCache, this.listingModels]) {
+      for (const key of cache.keys()) if (key.startsWith("codex-default|")) cache.delete(key);
+    }
+    this.options.accountChanged?.();
   }
 
   async interrupt(sessionId: Id): Promise<void> {
@@ -422,7 +487,7 @@ export class CodexRuntime extends RuntimeBase {
    */
   async fork(sessionId: Id, spec: ForkSpec = {}): Promise<Session> {
     const parent = this.requireSession(sessionId);
-    if (!parent.runtimeRef) throw new Error(`session ${sessionId} has no thread yet`);
+    if (!parent.runtimeRef) throw Object.assign(new Error("请先发送一条消息，再分支会话"), { code: "conflict" });
     const profile = this.profile(spec.profileId ?? parent.profileId);
     const handle = await this.handleFor(parent.profileId);
     const token = this.options.identities?.issue();
@@ -492,6 +557,7 @@ export class CodexRuntime extends RuntimeBase {
         group: "runtime",
       },
     ];
+    if (!session.runtimeRef) return { commands };
     try {
       for (const skill of await this.skills(session)) {
         commands.push({ name: skill.name, description: (skill.shortDescription || skill.description).replace(/\s+/g, " ").trim(), group: "skill" });
@@ -522,17 +588,18 @@ export class CodexRuntime extends RuntimeBase {
    * wait for the running turn to end.
    */
   async runCommand(sessionId: Id, name: string, args: string): Promise<SlashCommandResult> {
-    const session = this.writable(sessionId);
+    const session = this.writable(sessionId, true);
     const st = this.sessionState(sessionId);
     if (name === "compact" || name === "code-review") {
       if (st.activeTurnId) throw Object.assign(new Error("回复还在生成，这一轮结束后再运行这个命令"), { code: "conflict" });
-      const handle = await this.handleFor(session.profileId);
+      if (name === "compact" && !session.runtimeRef) throw Object.assign(new Error("请先发送一条消息，再压缩对话"), { code: "conflict" });
+      const { session: linked, handle } = await this.threadForTurn(sessionId);
       // The person's command opens the turn in the conversation (Codex writes no message of its own for it).
       this.appendItem(sessionId, { type: "user", text: `/${name}${args ? ` ${args}` : ""}` }, { method: "command" });
       if (name === "compact") {
-        await handle.client.request("thread/compact/start", { threadId: session.runtimeRef! });
+        await handle.client.request("thread/compact/start", { threadId: linked.runtimeRef! });
       } else {
-        const r = (await handle.client.request("review/start", { threadId: session.runtimeRef!, target: reviewTarget(args), delivery: "inline" })) as unknown as { turn: { id: string } };
+        const r = (await handle.client.request("review/start", { threadId: linked.runtimeRef!, target: reviewTarget(args), delivery: "inline" })) as unknown as { turn: { id: string } };
         st.reviewTurns.add(r.turn.id);
       }
       return { mode: "start" };
@@ -546,7 +613,7 @@ export class CodexRuntime extends RuntimeBase {
   /** Where an attached terminal should connect. The token must only travel through an env var. */
   async attachInfo(sessionId: Id): Promise<{ url: string; token: string; threadId: string }> {
     const s = this.requireSession(sessionId);
-    if (!s.runtimeRef) throw new Error(`session ${sessionId} has no thread yet`);
+    if (!s.runtimeRef) throw Object.assign(new Error("请先发送一条消息，再从终端打开会话"), { code: "conflict" });
     const handle = await this.handleFor(s.profileId);
     // Make sure the thread is loaded on this server so `codex --remote … resume` finds it.
     await handle.client.request("thread/resume", { threadId: s.runtimeRef, ...this.identityConfig(s.id), ...this.permissions(s.options) }).catch(() => undefined);
@@ -578,6 +645,7 @@ export class CodexRuntime extends RuntimeBase {
     // One message Studio cannot handle stays a line in its session (and the log); the server and other sessions go on.
     handle.client.on("notification", (n) => {
       try {
+        if (handle.profileId === "codex-default" && n.method === "account/updated") this.invalidateAccount();
         this.events.onNotification(handle, n);
       } catch (err) {
         this.events.handlerFailed(n.method, (n.params as { threadId?: string } | undefined)?.threadId, err);

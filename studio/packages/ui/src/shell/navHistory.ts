@@ -24,6 +24,8 @@ export function samePlace(a: Place, b: Place): boolean {
   if (a.view.kind !== b.view.kind || scopeKey(a.scope) !== scopeKey(b.scope)) return false;
   if (a.view.kind === "task" && b.view.kind === "task") return a.view.taskId === b.view.taskId && (a.view.sessionId ?? null) === (b.view.sessionId ?? null);
   if (a.view.kind === "project" && b.view.kind === "project") return a.view.workspaceId === b.view.workspaceId && (a.view.section ?? "sessions") === (b.view.section ?? "sessions");
+  if (a.view.kind === "home" && b.view.kind === "home") return a.view.workspaceId === b.view.workspaceId;
+  if (a.view.kind === "thread" && b.view.kind === "thread") return a.view.workspaceId === b.view.workspaceId && a.view.sessionId === b.view.sessionId;
   return true;
 }
 
@@ -67,7 +69,7 @@ export function pickSession(s: NavState, taskId: string, sessionId: string): Nav
 /** How far the current place's conversation is read (only while it is that session's). */
 export function noteScroll(s: NavState, sessionId: string, scroll: ReadPlace): NavState {
   const cur = s.current;
-  if (!cur || cur.view.kind !== "task" || cur.view.sessionId !== sessionId || sameReadPlace(cur.scroll, scroll)) return s;
+  if (!cur || (cur.view.kind !== "task" && cur.view.kind !== "thread") || cur.view.sessionId !== sessionId || sameReadPlace(cur.scroll, scroll)) return s;
   return { ...s, current: { ...cur, scroll } };
 }
 

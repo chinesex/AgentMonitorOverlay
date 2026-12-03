@@ -33,6 +33,7 @@ export function TopBar({
   mark = "./icon.svg",
   remote,
   duty,
+  onAttention,
 }: {
   /** 值守 (2026-10-31): shown once there are items — how many are on, ◐ while one runs; opens the 值守 dialog. */
   duty?: { on: number; total: number; running: boolean; open(): void };
@@ -43,6 +44,7 @@ export function TopBar({
   /** 后退 / 前进 (2026-10-19). */
   nav?: { canBack: boolean; canForward: boolean; go(dir: -1 | 1): void };
   onView(view: View): void;
+  onAttention?(): void;
   focus: { on: boolean; available: boolean; set(on: boolean): void };
   /** 书签 (文件标记 before 2026-10-19): the bookmarks window. */
   onMarks?: () => void;
@@ -78,7 +80,7 @@ export function TopBar({
       )}
       <div className="spacer" />
       {needs > 0 && (
-        <button type="button" className="needs" onClick={() => onView({ kind: "board" })} data-testid="needs-you">
+        <button type="button" className="needs" onClick={onAttention ?? (() => onView({ kind: "board" }))} data-testid="needs-you">
           <span className="dot" style={{ background: "var(--attention)", width: 7, height: 7 }} />
           需要你 {needs}
         </button>
@@ -178,6 +180,7 @@ export function ViewBar({
   scope,
   onView,
   onNew,
+  onWorkspace,
   search,
   disabled = false,
 }: {
@@ -186,6 +189,7 @@ export function ViewBar({
   scope: Scope;
   onView(view: View): void;
   onNew(): void;
+  onWorkspace?(): void;
   /** 搜索 (stage 14), left of "+ 新任务". */
   search?: ReactNode;
   disabled?: boolean;
@@ -193,6 +197,7 @@ export function ViewBar({
   return (
     <div className="viewbar">
       <nav className="view-tabs" aria-label="视图">
+        {onWorkspace && <button type="button" className="view-tab" onClick={onWorkspace} disabled={disabled}>会话工作区</button>}
         {views.map((def) => {
           const target = def.tab?.open(scope);
           if (!def.tab || !target) return null;

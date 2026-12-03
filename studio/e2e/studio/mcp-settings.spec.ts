@@ -86,7 +86,7 @@ test("MCP: settings page, a project's .mcp.json, a session's own choice", async 
 });
 
 test("project MCP connects Figma directly and binds an authorized AppsFlyer app", async ({}, info) => {
-  studio = await launchStudio({ env: { CLAUDE_CONFIG_DIR: info.outputPath("claude-home") } });
+  studio = await launchStudio({ initialView: "workspace", env: { CLAUDE_CONFIG_DIR: info.outputPath("claude-home") } });
   const { app, page } = studio;
   const workspace = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("direct-mcp") });
   const base = `/api/mcp/projects/${workspace.id}`;

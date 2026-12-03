@@ -4,7 +4,17 @@ XPlatform 是一个面向游戏策划的桌面工作台。为每个项目绑定�
 
 随它一起的还有两个可以单独使用的小程序：**AMO Reviewer**（Git Review 和查看器）和 **AMO 便签**。
 
-**[下载 XPlatform v1.0.0](#下载)**　·　[快速开始](studio/docs/tutorial/showcase.md)　·　[详细教程](studio/docs/tutorial/index.md)
+**[下载 v1.1.0 项目会话试用版](https://github.com/chinesex/AgentMonitorOverlay/releases/tag/v1.1.0)**　·　[稳定版 v1.0.0](#下载)　·　[详细教程](studio/docs/tutorial/index.md)
+
+## v1.1.0 项目会话工作台
+
+- 左侧按项目展开会话。启动后直接在工作区选项目、选模型并输入第一条消息。
+- 新会话直接归属项目，旧任务的会话也可以从项目打开。看板、画布和旧任务详情有各自的入口。
+- 后台先持久保存发送或停止指令，再调用模型。同一会话内按顺序执行，多个会话可以并行。已领取但交付结果不明的指令会显示为待确认。
+- 从项目进入 Android 构建、市场配置、本地化与数值表、Figma 和 AppsFlyer MCP。[T3 Code 架构参考](https://github.com/pingdotgg/t3code/blob/dfba2c3b/docs/internals/01_architecture.md)
+- GPT 渠道等待 Codex 刷新原生模型目录，登录状态变化会重新读取型号。旧版 Codex 的用量查询也已兼容。
+
+试用版首次启动会升级数据库。建议用单独的数据目录试用，或先备份现有数据目录再升级。
 
 ## 下载
 
@@ -35,7 +45,7 @@ macOS 包使用临时签名，尚未通过 Apple 公证。Linux 需要桌面环�
 
 ### 游戏工作台
 
-在左栏选择项目，再打开会话或项目工作台的对应标签。每个项目有自己的会话、市场配置、Android 构建历史和表格版本。
+在左栏选择项目，再打开会话或项目工具。每个项目有自己的会话、市场配置、Android 构建历史和表格版本。
 
 - **Unity 编辑器出包**。在 Unity 完成 Android 构建，把 APK 或 AAB 保存到工程目录下，再到项目工作台的「Android 构建」选择「归档 Unity 编辑器产物」。历史记录保留目标市场、构建产物和 Git 提交。命令行构建另外支持配置命令、参数和环境变量，脚本从 `AMO_BUILD_OUTPUT_DIR` 取得本次产物目录。
 - **市场和表格**：保存语言、回退语言、币种、时区和活动时间。将 Excel 或 Google Sheets 导出为 UTF-8 CSV，即可和工程里的原表对照，也可直接用 JSON。确认后生成候选文件与原表备份。

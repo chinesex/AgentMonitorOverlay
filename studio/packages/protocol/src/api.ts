@@ -1,5 +1,5 @@
 import type { BuildRun, GameProjectSettings, GameTableExport, GameTableReport, GameTableRequest, GameTableVersion, ProjectArtifactImport } from "./game-project.js";
-import type { HarnessCommand, HarnessReceipt } from "./harness.js";
+import type { HarnessCommand, HarnessCommandState, HarnessReceipt } from "./harness.js";
 // Host API: REST requests/responses and the WS event stream. Host listens on 127.0.0.1 only.
 import type { AccountUsage, Annotation, FolderAccessStatus, CanvasDoc, ChecklistItem, ScheduleProposal, DecisionRequest, Id, MailMessage, MailRecipient, ModelProfile, TaskNote, TodoItem, Session, SessionItem, SessionOptions, Task, TaskColumn, TaskPlan, PlannedTask, Relay, Timestamp, Topic, TurnState, TopicDoc, Workspace } from "./entities.js";
 import type { CanvasRoutes } from "./canvas.js";
@@ -727,8 +727,11 @@ export interface HostRoutes
   "POST /api/workspaces/:id/archive": { req: void; res: { workspace: Workspace; tasks: Task[] } };
   /** Restores the project and the tasks that were archived with it. */
   "POST /api/workspaces/:id/unarchive": { req: void; res: { workspace: Workspace; tasks: Task[] } };
-  "POST /api/workspaces/:id/threads": { req: NewSessionInput; res: { task: Task; session: Session; firstTurn?: HarnessReceipt } };
+  "POST /api/workspaces/:id/threads": { req: NewSessionInput; res: { session: Session; firstTurn?: HarnessCommandState } };
   "POST /api/workspaces/:projectId/threads/:id/commands": { req: HarnessCommand; res: HarnessReceipt };
+  "POST /api/workspaces/:projectId/threads/:id/commands/admit": { req: HarnessCommand; res: HarnessCommandState };
+  "GET /api/workspaces/:projectId/threads/:id/commands": { req: void; res: HarnessCommandState[] };
+  "GET /api/workspaces/:projectId/threads/:id/commands/:commandId": { req: void; res: HarnessCommandState };
   "GET /api/workspaces/:id/game": { req: void; res: GameProjectSettings };
   "PUT /api/workspaces/:id/game": { req: GameProjectSettings; res: GameProjectSettings };
   "GET /api/workspaces/:id/game/builds": { req: void; res: BuildRun[] };

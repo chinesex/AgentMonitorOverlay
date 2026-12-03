@@ -396,4 +396,52 @@ export const MIGRATIONS: readonly Migration[] = [
   `
   CREATE INDEX items_pending_questions_and_approvals ON items(session_id, seq) WHERE ${PENDING_QUESTION_OR_APPROVAL};
   `,
+  // 30: a session can belong directly to its project, with neither a task nor a topic.
+  {
+    foreignKeysOff: true,
+    sql: `
+  CREATE TABLE sessions_v30 (
+    id TEXT PRIMARY KEY,
+    task_id TEXT REFERENCES tasks(id),
+    topic_id TEXT REFERENCES topics(id),
+    parent_id TEXT REFERENCES sessions(id),
+    kind TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    writer TEXT NOT NULL,
+    runtime_ref TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT,
+    options TEXT NOT NULL DEFAULT '{}',
+    wake TEXT,
+    started_by TEXT,
+    report_to TEXT,
+    ended_at TEXT,
+    fork_of TEXT,
+    rank REAL,
+    CHECK (task_id IS NULL OR topic_id IS NULL)
+  );
+  INSERT INTO sessions_v30 (
+    rowid, id, task_id, topic_id, parent_id, kind, runtime, profile_id, workspace_id, title, status, writer, runtime_ref,
+    created_at, updated_at, archived_at, options, wake, started_by, report_to, ended_at, fork_of, rank
+  )
+  SELECT rowid, id, task_id, topic_id, parent_id, kind, runtime, profile_id, workspace_id, title, status, writer,
+         runtime_ref, created_at, updated_at, archived_at, options, wake, started_by, report_to, ended_at, fork_of, rank
+  FROM sessions;
+  DROP TABLE sessions;
+  ALTER TABLE sessions_v30 RENAME TO sessions;
+  CREATE INDEX sessions_task ON sessions(task_id);
+  CREATE INDEX sessions_topic ON sessions(topic_id);
+  CREATE UNIQUE INDEX sessions_runtime_ref ON sessions(runtime, runtime_ref) WHERE runtime_ref IS NOT NULL;
+  CREATE INDEX sessions_project ON sessions(workspace_id, created_at, id) WHERE task_id IS NULL AND topic_id IS NULL;
+  `,
+  },
+  // 31: preserve draft text so known failures can be recovered after reopening the project thread.
+  `
+  ALTER TABLE harness_commands ADD COLUMN failed_draft_text TEXT;
+  `,
 ];

@@ -240,6 +240,7 @@ export interface FakeAppServerOptions {
   script?: TurnScript;
   /** Whether model/list offers a fast speed tier (stage 13). Default: only on the ChatGPT login ("openai"), as Codex does. */
   speedTiers?: boolean;
+  modelList?: (params: Record<string, unknown>) => { data: unknown[]; nextCursor?: string | null };
   account?: "chatgpt" | "apiKey" | "managed" | null;
   accountLoginUrl?: string;
 }
@@ -539,7 +540,7 @@ export async function startFakeAppServer(options: FakeAppServerOptions = {}): Pr
       return threadResponse(t);
     },
     // Two models as codex-cli 0.162 lists them: the default with a fast tier (as GPT models have), one without.
-    "model/list": () => ({
+    "model/list": (_client, params) => options.modelList?.(params) ?? ({
       data: [
         {
           model: defaultModel, displayName: "Fake Model", description: "", hidden: false, isDefault: true,

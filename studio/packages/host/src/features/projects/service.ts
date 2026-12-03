@@ -76,14 +76,15 @@ export class ProjectsFeature extends Feature<"mcp" | "tasks"> {
 
   /**
    * What 归档项目 takes with it (project_remove's approval and refusal, 2026-11-18): the project's tasks not archived
-   * yet, and the sessions going with them — its tasks' and the topic sessions that run in it — that are still at work.
+   * yet, and their sessions, the project's own sessions and topic sessions that run in it which are still at work.
    */
-  archiveFacts(id: Id): { workspace: Workspace; tasks: Task[]; moving: Session[] } {
+  archiveFacts(id: Id): { workspace: Workspace; tasks: Task[]; moving: Session[]; projectThreads: number } {
     const workspace = this.requireWorkspace(id);
     const tasks = this.store.listTasks().filter((t) => t.workspaceId === id && !t.archivedAt);
     const taskIds = new Set(tasks.map((t) => t.id));
-    const moving = this.store.listSessions().filter((s) => ((s.taskId && taskIds.has(s.taskId)) || (s.topicId && s.workspaceId === id)) && sessionMoving(s));
-    return { workspace, tasks, moving };
+    const moving = this.store.listSessions().filter((s) => (s.taskId ? taskIds.has(s.taskId) : s.workspaceId === id) && sessionMoving(s));
+    const projectThreads = this.store.listProjectSessions(id).filter((s) => !s.parentId && !s.archivedAt).length;
+    return { workspace, tasks, moving, projectThreads };
   }
 
   /**
@@ -125,8 +126,7 @@ export class ProjectsFeature extends Feature<"mcp" | "tasks"> {
   }
 
   /**
-   * Archives the project: it leaves every list, its tasks are archived with their sessions, and so are topic sessions
-   * that run in it. Restoring brings back what was archived with it.
+   * Archives the project with its tasks and sessions as well as the topic sessions that run in it.
    */
   async archiveWorkspace(id: Id): Promise<{ workspace: Workspace; tasks: Task[] }> {
     const ws = this.requireWorkspace(id);
@@ -136,7 +136,7 @@ export class ProjectsFeature extends Feature<"mcp" | "tasks"> {
     this.publish({ type: "workspace.upserted", workspace });
     const tasks: Task[] = [];
     for (const t of this.store.listTasks().filter((x) => x.workspaceId === id && !x.archivedAt)) tasks.push(await this.f.tasks.archiveTask(t.id));
-    await this.f.tasks.archiveSessions(this.store.listSessions().filter((s) => s.topicId && s.workspaceId === id));
+    await this.f.tasks.archiveSessions(this.store.listSessions().filter((s) => !s.taskId && s.workspaceId === id));
     return { workspace: this.store.getWorkspace(id)!, tasks };
   }
 
@@ -152,8 +152,8 @@ export class ProjectsFeature extends Feature<"mcp" | "tasks"> {
       if (t.topicId && this.store.getTopic(t.topicId)?.archivedAt) continue;
       tasks.push(await this.f.tasks.unarchiveTask(t.id));
     }
-    const topicSessions = this.store.listSessions().filter((s) => s.topicId && s.workspaceId === id && !this.store.getTopic(s.topicId)?.archivedAt);
-    await this.f.tasks.unarchiveSessions(topicSessions, since);
+    const sessions = this.store.listSessions().filter((s) => !s.taskId && s.workspaceId === id && (!s.topicId || !this.store.getTopic(s.topicId)?.archivedAt));
+    await this.f.tasks.unarchiveSessions(sessions, since);
     return { workspace: this.store.getWorkspace(id)!, tasks };
   }
 

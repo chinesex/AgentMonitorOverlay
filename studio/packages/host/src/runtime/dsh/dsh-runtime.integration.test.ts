@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +90,38 @@ afterEach(async () => {
 });
 
 describe("DSH runtime", () => {
+  it("keeps a project session local until sending, then resumes the same session after restarting the Host", async () => {
+    const host = await boot();
+    const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+    const store = host.service.store;
+    const dsh = host.service.options.dsh!;
+    const logs = join(dataDir, "dsh", "logs");
+    const logFiles = () => existsSync(logs) ? readdirSync(logs).sort() : [];
+    const before = logFiles();
+    const draft = await dsh.startSession({ taskId: null, topicId: null, profileId: "dsh-deepseek", workspace: ws });
+    expect(store.getSession(draft.id)).toMatchObject({ workspaceId: ws.id, taskId: null, topicId: null, runtimeRef: null, status: "idle" });
+    await dsh.setOptions(draft.id, { permission: "read-only" });
+    await dsh.rename(draft.id, "项目排查");
+    await dsh.interrupt(draft.id);
+    expect(logFiles()).toEqual(before);
+    expect(store.listItems(draft.id)).toEqual([]);
+
+    await dsh.sendMessage(draft.id, "[[env]]");
+    await idle(host, draft.id);
+    expect(replies(await items(host, draft.id))).toEqual([expect.stringMatching(/^ENV permission=read-only key=yes/)]);
+    const bound = store.getSession(draft.id)!;
+    expect(bound).toMatchObject({ id: draft.id, workspaceId: ws.id, taskId: null, topicId: null, runtimeRef: expect.any(String), title: "项目排查" });
+    expect(store.listSessions()).toEqual([bound]);
+    running.splice(running.indexOf(host), 1);
+    await host.shutdown();
+
+    const restarted = await boot();
+    await restarted.service.options.dsh!.sendMessage(draft.id, "after restart");
+    await idle(restarted, draft.id);
+    expect(replies(await items(restarted, draft.id)).at(-1)).toBe("MOCK-DSH: after restart");
+    expect(restarted.service.store.getSession(draft.id)?.runtimeRef).toBe(bound.runtimeRef);
+  });
+
   it("ignores ACP output from a process that has already been released", async () => {
     const agent = fakeAcpAgent();
     const host = await boot({ dshAgent: { ...agent, args: [...agent.args, "--late-close-update"] } });

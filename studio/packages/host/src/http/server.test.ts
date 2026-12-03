@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { composeAnnotationRefs, type Annotation, type ProjectFiles, type CanvasDoc, type HostEvent, type ModelProfile, type Session, type SessionItem, type StateSnapshot, type StudioSettings, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
+import { composeAnnotationRefs, type Annotation, type HarnessCommandState, type HarnessReceipt, type ProjectFiles, type CanvasDoc, type HostEvent, type ModelProfile, type Session, type SessionItem, type StateSnapshot, type StudioSettings, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
+import { roleCard } from "../features/guide/role.js";
 import { CodexRuntime } from "../runtime/codex/codex-runtime.js";
 import { FakeServers } from "../runtime/codex/fake-servers.test-support.js";
 import { HostService } from "../service.js";
@@ -106,21 +107,48 @@ describe("Host API", () => {
     expect(state.profiles.map((p) => p.id)).toEqual(["p-ds"]);
   });
 
-  it("opens a new project thread and submits its first turn through the harness", async () => {
+  it("opens a project-owned thread without a task and admits its first turn through the harness", async () => {
     const alpha = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "alpha") });
     const beta = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "beta") });
     const path = `/api/workspaces/${alpha.id}/threads`;
     const prompt = "检查 Android 构建前的工作";
     expect((await api("POST", path, { profileId: "p-ds", workspaceId: beta.id, text: prompt })).status).toBe(400);
-    const created = await ok<{ task: Task; session: Session; firstTurn: { status: string; sessionId: string; workspaceId: string; commandId: string } }>("POST", path, { profileId: "p-ds", text: prompt });
-    expect(created.task.workspaceId).toBe(alpha.id);
-    expect(created.session).toMatchObject({ workspaceId: alpha.id, taskId: created.task.id, title: prompt });
-    expect(created.firstTurn).toMatchObject({ status: "accepted", workspaceId: alpha.id, sessionId: created.session.id });
-    const retry = await ok("POST", `${path}/${created.session.id}/commands`, { commandId: created.firstTurn.commandId, type: "thread.turn.start", text: prompt });
-    expect(retry).toEqual(created.firstTurn);
+    const created = await ok<{ session: Session; firstTurn: HarnessCommandState }>("POST", path, { profileId: "p-ds", text: prompt });
+    expect(created).not.toHaveProperty("task");
+    expect(created.session).toMatchObject({ workspaceId: alpha.id, taskId: null, topicId: null, parentId: null, title: prompt });
+    expect(roleCard(service, created.session.id)).toContain("角色：项目会话");
+    expect(created.firstTurn).toMatchObject({ status: "queued", workspaceId: alpha.id, sessionId: created.session.id });
+    const command = { commandId: created.firstTurn.commandId, type: "thread.turn.start", text: prompt };
+    expect((await api("POST", `/api/workspaces/${beta.id}/threads/${created.session.id}/commands`, command)).status).toBe(404);
+    const retry = await ok<HarnessReceipt>("POST", `${path}/${created.session.id}/commands`, command);
+    expect(retry).toMatchObject({ commandId: created.firstTurn.commandId, status: "accepted", workspaceId: alpha.id, sessionId: created.session.id });
     const all = await ok<StateSnapshot>("GET", "/api/state");
-    expect(all.tasks.filter((task) => task.workspaceId === beta.id)).toHaveLength(0);
+    expect(all.tasks).toHaveLength(0);
     expect((await items(created.session.id)).filter((item) => item.type === "user")).toMatchObject([{ text: expect.stringContaining(prompt), harnessCommandId: created.firstTurn.commandId }]);
+  });
+
+  it("keeps branches and agent-opened sessions in the owning project and cascades its archive", async () => {
+    const alpha = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "alpha") });
+    const beta = await ok<Workspace>("POST", "/api/workspaces", { path: join(root, "beta") });
+    const made = await ok<{ session: Session }>("POST", `/api/workspaces/${alpha.id}/threads`, { profileId: "p-ds", text: "准备构建" });
+    const other = await ok<{ session: Session }>("POST", `/api/workspaces/${beta.id}/threads`, { profileId: "p-ds", title: "另一个项目" });
+    await until(async () => (await lastAgentText(made.session.id))?.startsWith("FAKE:") === true, "project thread reply");
+    await until(() => store.getSession(made.session.id)?.status !== "running", "project turn end");
+    const fork = await ok<Session>("POST", `/api/sessions/${made.session.id}/fork`, { title: "构建分支" });
+    expect(fork).toMatchObject({ taskId: null, topicId: null, workspaceId: alpha.id, parentId: made.session.id });
+    await expect(service.sessions.startPeer(made.session.id, { workspace: beta.id, text: "越过项目" })).rejects.toThrow("只能在所属项目内");
+    const peer = await service.sessions.startPeer(made.session.id, { text: "检查构建文档" });
+    expect(peer).toMatchObject({ taskId: null, topicId: null, workspaceId: alpha.id, startedBy: made.session.id });
+    expect(store.listTasks()).toEqual([]);
+    expect(service.projects.archiveFacts(alpha.id).projectThreads).toBe(2);
+
+    await ok("POST", `/api/workspaces/${alpha.id}/archive`);
+    for (const id of [made.session.id, fork.id, peer.id]) expect(store.getSession(id)?.archivedAt).toBeTruthy();
+    expect(store.getSession(other.session.id)?.archivedAt).toBeNull();
+    expect((await api("POST", `/api/workspaces/${alpha.id}/threads`, { profileId: "p-ds" })).status).toBe(409);
+
+    await ok("POST", `/api/workspaces/${alpha.id}/unarchive`);
+    for (const id of [made.session.id, fork.id, peer.id]) expect(store.getSession(id)?.archivedAt).toBeNull();
   });
 
   it("creates a task with its first session and streams the reply", async () => {

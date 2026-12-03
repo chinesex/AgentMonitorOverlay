@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { BuildRun, GameProjectSettings, GameTableExport, GameTableReport, GameTableVersion, ModelProfile, Session, Task, TerminalAttach, Workspace } from "@amo-studio/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BuildRun, GameProjectSettings, GameTableExport, GameTableReport, GameTableVersion, HarnessCommandState, ModelProfile, Session, Task, TerminalAttach, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { HostAlreadyRunningError, hostPaths, readHostInfo, startHost, type RunningHost, type StartHostOptions } from "./host-process.js";
 import { FakeServers } from "./runtime/codex/fake-servers.test-support.js";
-import { TERMINAL_TOKEN_ENV } from "./service.js";
+import { HostError, TERMINAL_TOKEN_ENV } from "./service.js";
 import { MIGRATIONS } from "./store/migrations.js";
 import { StoreTooNewError } from "./store/store.js";
 import { RecordingTerminalLauncher } from "./terminal/launcher.js";
@@ -43,11 +43,12 @@ afterEach(async () => {
   removeTempDir(root);
 });
 
-async function call<T>(host: RunningHost, method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(host: RunningHost, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`${host.info.url}${path}`, {
     method,
     headers: { authorization: `Bearer ${host.token}`, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(signal ? { signal } : {}),
   });
   const data = (await res.json()) as T;
   if (res.status !== 200) throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(data)}`);
@@ -60,6 +61,44 @@ describe("Durable thread commands", () => {
     const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", { workspaceId: ws.id, firstSession: { profileId: "p-ds" } });
     return { ws, session, endpoint: `/api/workspaces/${ws.id}/threads/${session.id}/commands` };
   }
+
+  it("commits admission while delivery is blocked, keeps its thread in order, and lets another thread deliver", async () => {
+    const host = await boot();
+    const { ws, session, endpoint } = await thread(host);
+    const { session: other } = await call<{ session: Session }>(host, "POST", "/api/tasks", { workspaceId: ws.id, firstSession: { profileId: "p-ds" } });
+    const otherEndpoint = `/api/workspaces/${ws.id}/threads/${other.id}/commands`;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const delivered: string[] = [];
+    const send = vi.spyOn(host.service.sessions, "sendMessage").mockImplementation(async (_sessionId, text) => {
+      delivered.push(text);
+      if (text === "slow") await hold;
+      return { mode: "start" };
+    });
+    try {
+      const slow = { commandId: "slow-effect", type: "thread.turn.start", text: "slow" };
+      expect(await call<HarnessCommandState>(host, "POST", `${endpoint}/admit`, slow, AbortSignal.timeout(3500))).toMatchObject({ commandId: slow.commandId, status: "queued" });
+      await expect.poll(() => delivered).toEqual(["slow"]);
+      expect(await call(host, "GET", `${endpoint}/${slow.commandId}`)).toMatchObject({ status: "dispatching", sessionId: session.id });
+      const next = { commandId: "next-effect", type: "thread.turn.start", text: "next" };
+      expect(await call(host, "POST", `${endpoint}/admit`, next)).toMatchObject({ status: "queued" });
+      expect(await call(host, "POST", `${endpoint}/admit`, slow)).toMatchObject({ status: "dispatching" });
+      expect(await call(host, "POST", otherEndpoint, { commandId: "other-effect", type: "thread.turn.start", text: "other" })).toMatchObject({ status: "accepted" });
+      expect(delivered).toEqual(["slow", "other"]);
+      expect(await call(host, "GET", endpoint)).toEqual([
+        expect.objectContaining({ commandId: "next-effect", status: "queued" }),
+        expect.objectContaining({ commandId: "slow-effect", status: "dispatching" }),
+      ]);
+      await expect(call(host, "GET", `${otherEndpoint}/${slow.commandId}`)).rejects.toThrow(/404/);
+
+      release();
+      await expect.poll(() => call(host, "GET", `${endpoint}/${next.commandId}`)).toMatchObject({ status: "accepted", mode: "start" });
+      expect(delivered).toEqual(["slow", "other", "next"]);
+    } finally {
+      release();
+      send.mockRestore();
+    }
+  });
 
   it("returns the same persisted receipt for concurrent retries and dispatches the prompt once", async () => {
     const host = await boot();
@@ -76,6 +115,29 @@ describe("Durable thread commands", () => {
     const restarted = await boot();
     expect(await call(restarted, "POST", endpoint, command)).toEqual(first);
     expect(servers.fakes.size).toBe(0);
+  });
+
+  it("preserves only a known failed draft for scoped lookup after a Host restart", async () => {
+    const host = await boot();
+    const { endpoint } = await thread(host);
+    const send = vi.spyOn(host.service.sessions, "sendMessage").mockImplementation(async (_sessionId, text) => {
+      if (text === "known failed draft") throw new HostError("bad_request", "提交未通过检查");
+      throw new Error("provider acknowledgment was lost");
+    });
+    try {
+      expect(await call(host, "POST", endpoint, { commandId: "known-failure", type: "thread.turn.start", text: "known failed draft" })).toMatchObject({ status: "failed" });
+      expect(await call(host, "POST", endpoint, { commandId: "ambiguous-failure", type: "thread.turn.start", text: "ambiguous draft" })).toMatchObject({ status: "uncertain" });
+    } finally {
+      send.mockRestore();
+    }
+    await host.shutdown();
+
+    const restarted = await boot();
+    const list = await call<HarnessCommandState[]>(restarted, "GET", endpoint);
+    expect(list.map((command) => command.status)).toEqual(["uncertain", "failed"]);
+    expect(list.every((command) => !Object.hasOwn(command, "draftText"))).toBe(true);
+    expect(await call(restarted, "GET", `${endpoint}/known-failure`)).toMatchObject({ status: "failed", draftText: "known failed draft" });
+    expect(await call(restarted, "GET", `${endpoint}/ambiguous-failure`)).not.toHaveProperty("draftText");
   });
 
   it("checks bearer authorization, exact project scope and archive state before returning a receipt", async () => {

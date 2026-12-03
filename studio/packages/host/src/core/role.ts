@@ -8,7 +8,7 @@ import type { Store } from "../store/store.js";
 /** All the role needs of the Host: its store. */
 export type RoleHost = { readonly store: Store };
 
-export type AmoRole = "lead" | "worker" | "topic" | "fork";
+export type AmoRole = "lead" | "worker" | "topic" | "project" | "fork";
 
 /** What a role is worked out from: a stored session, or one about to start (its thread is told before it exists). */
 export type RoleSubject = Pick<Session, "taskId" | "topicId" | "kind" | "workspaceId" | "runtime"> & Partial<Pick<Session, "id" | "title">>;
@@ -35,7 +35,7 @@ export function subjectFacts(host: RoleHost, session: RoleSubject): RoleFacts {
   const task = session.taskId ? (host.store.getTask(session.taskId) ?? null) : null;
   const topicId = session.topicId ?? task?.topicId ?? null;
   const topic = topicId ? (host.store.getTopic(topicId) ?? null) : null;
-  const role: AmoRole = !task ? "topic" : session.kind === "fork" ? "fork" : task.lead ? "lead" : "worker";
+  const role: AmoRole = task ? (session.kind === "fork" ? "fork" : task.lead ? "lead" : "worker") : topic ? "topic" : "project";
   return { sessionId: session.id ?? null, role, session, task, topic, refTopics: task ? refTopics(host, task) : [] };
 }
 
@@ -49,7 +49,7 @@ export function leadsTopic(host: RoleHost, sessionId: Id, topicId: Id): boolean 
   const f = roleFacts(host, sessionId);
   return f.topic?.id === topicId && (f.role === "lead" || f.role === "topic");
 }
-export const ROLE_NAME: Record<AmoRole, string> = { lead: "主控", worker: "执行", topic: "专题会话", fork: "分支" };
+export const ROLE_NAME: Record<AmoRole, string> = { lead: "主控", worker: "执行", topic: "专题会话", project: "项目会话", fork: "分支" };
 
 export const ROLE_DUTY: Record<AmoRole, string> = {
   lead:
@@ -57,6 +57,7 @@ export const ROLE_DUTY: Record<AmoRole, string> = {
   worker:
     "你是执行：专注做好自己的任务。平时不用主动记进度：人让你记时用 task_note_add，一段工作要交给别的会话或人接手时用 handoff_submit。需要主控或别的任务知道的事用 mailbox_send；需要人拍板用 decision_request；本任务里要并行做一部分、或换个干净的上下文，可以用 session_start 再开一个会话。不要去改别的任务的内容。",
   topic: "你是专题会话：从专题的角度看全局、回答人的问题，和主控一样可以写专题文档、给任务写说明；人让你整理画布时再整理画布、标颜色。",
+  project: "你是项目会话：按照人的要求，在当前项目内工作。需要并行做一部分或换个干净的上下文，可以用 session_start 在同一项目开另一个会话。",
   fork: "你是某个会话的分支：在原会话的基础上试另一条路，原会话不受影响。身份和原任务相同。",
 };
 

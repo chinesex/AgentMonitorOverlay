@@ -224,6 +224,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
           profiles,
           credentials,
           cwd: options.dataDir,
+          clientVersion: options.version,
           ...(options.codexEnv ? { env: options.codexEnv } : {}),
           providers: channels.codexProviders,
           mcp: () => mcp,
@@ -239,6 +240,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
       store,
       servers,
       profiles,
+      accountChanged: (): void => { service.publish({ type: "profiles.updated", profiles: service.allProfiles() }); },
       ...(options.stopGraceMs !== undefined ? { stopGraceMs: options.stopGraceMs } : {}),
       ...(manager ? { identities } : {}),
       roleInstructions: (draft): string | undefined => {

@@ -190,6 +190,17 @@ interface QueuedMessage {
   images: ImageBlock[];
 }
 
+interface OpenDshSession {
+  conn: AcpConnection;
+  acpId: string;
+  permission: DshPermissionMode;
+  images: boolean;
+  model: string | undefined;
+  catalogModels: readonly string[];
+  gatewayRouting: string | null;
+  skipped: McpSkipped[];
+}
+
 /** An ACP inline image (prompt content). */
 interface ImageBlock {
   type: "image";
@@ -286,43 +297,32 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const profile = this.profile(input.profileId);
     // A channel supplies its default when the user has not picked a model.
     const options = { ...(profile.model && !input.options?.model ? { model: profile.model } : {}), ...(input.options ?? {}) };
-    const token = this.options.identities?.issue();
-    const permission = dshPermissionMode(options.permission);
-    const catalogModels = this.ownModels(profile) ?? [];
-    const gatewayRouting = this.gatewayRouting(profile);
-    const conn = this.spawn(input.workspace.path, profile, permission, `new-${Date.now()}`, options.model);
-    const extra = this.extraMcp({ workspaceId: input.workspace.id, ...(options.mcp ? { mcp: options.mcp } : {}) });
+    const draft = {
+      taskId: input.taskId,
+      topicId: input.topicId,
+      parentId: null,
+      kind: "main" as const,
+      profileId: profile.id,
+      workspaceId: input.workspace.id,
+      title: input.title ?? "",
+      options,
+    };
     let session: Session;
-    let image = false;
-    let skipped: McpSkipped[] = [];
-    try {
-      const init = await this.initialize(conn);
-      image = init.image;
-      const fit = fitMcp(extra.specs, init.mcp);
-      skipped = fit.skipped;
-      const created = await withoutFailingMcp(fit, skipped, (list) => conn.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: input.workspace.path, mcpServers: [...this.mcpServers(token), ...list] }));
-      this.requireGatewayRoute(profile, created.configOptions);
-      this.remember(created.configOptions, profile);
-      session = this.createSession({
-        taskId: input.taskId,
-        topicId: input.topicId,
-        parentId: null,
-        kind: "main",
-        profileId: profile.id,
-        workspaceId: input.workspace.id,
-        title: input.title ?? "",
-        runtimeRef: created.sessionId,
-        options,
-      });
-    } catch (err) {
-      conn.kill();
-      throw this.explain(err);
+    if (input.taskId === null && input.topicId === null) {
+      session = this.createSession({ ...draft, runtimeRef: null });
+    } else {
+      const token = this.options.identities?.issue();
+      const extra = this.extraMcp({ workspaceId: input.workspace.id, ...(options.mcp ? { mcp: options.mcp } : {}) });
+      const opened = await this.openAcpSession(input.workspace.path, profile, { id: `new-${Date.now()}`, options, runtimeRef: null }, extra.specs, token);
+      try {
+        session = this.createSession({ ...draft, runtimeRef: opened.acpId });
+        if (token) this.options.identities!.bind(token, session.id);
+      } catch (err) {
+        opened.conn.kill();
+        throw this.explain(err);
+      }
+      await this.adoptOpened(session, opened, extra.key);
     }
-    if (token) this.options.identities!.bind(token, session.id);
-    const live = this.adopt(session, conn, {}, permission, image, options.model, catalogModels, gatewayRouting);
-    live.mcpKey = extra.key;
-    this.tellSkippedMcp(session.id, skipped);
-    await this.applyOptions(session.id, live);
     if (input.text) await this.sendMessage(session.id, input.text);
     return this.store.getSession(session.id)!;
   }
@@ -348,7 +348,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   private async deliver(session: Session, blocks: ImageBlock[], text: string, options: SendOptions, item: (mode: SendMode, live: Live, delivery: UserDelivery | undefined) => Id): Promise<{ mode: SendMode }> {
     const sessionId = session.id;
     let live = await this.ensureLive(session);
-    if (blocks.length) live = await this.takesImages(session, live);
+    const current = this.writable(sessionId);
+    if (blocks.length) live = await this.takesImages(current, live);
     if (live.inflight) {
       const itemId = item("queue", live, "waiting");
       live.queue.push({ itemId, text, images: blocks });
@@ -450,6 +451,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
    * has started, and the session says so.
    */
   async setOptions(sessionId: Id, options: SessionOptions): Promise<Session> {
+    const pending = this.starting.get(sessionId);
+    if (pending && !this.requireSession(sessionId).runtimeRef) await pending.catch(() => undefined);
     const before = this.requireSession(sessionId);
     const updated = this.updateSession(sessionId, { options });
     const from = dshPermissionMode(before.options.permission);
@@ -593,7 +596,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** A DSH subagent's session is shown from DSH's log: its parent talks to it (DSH's send_message). */
   protected override writable(id: Id): Session {
-    const s = super.writable(id);
+    const s = super.writable(id, true);
     if (s.kind === "sub") throw Object.assign(new Error("DSH 的子 agent 不能单独接收消息，请在父会话里继续"), { code: "read_only" });
     return s;
   }
@@ -657,7 +660,34 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return { protocolVersion: init.protocolVersion, image: init.agentCapabilities?.promptCapabilities?.image === true, mcp: { http: mcp?.http === true, sse: mcp?.sse === true } };
   }
 
-  /** The session's process, started and resumed when there is none. */
+  private async openAcpSession(cwd: string, profile: ModelProfile, session: Pick<Session, "id" | "options" | "runtimeRef">, specs: Array<[string, McpServerSpec]>, token: string | undefined): Promise<OpenDshSession> {
+    const permission = dshPermissionMode(session.options.permission);
+    const model = session.options.model;
+    const catalogModels = this.ownModels(profile) ?? [];
+    const gatewayRouting = this.gatewayRouting(profile);
+    const conn = this.spawn(cwd, profile, permission, session.id, model);
+    try {
+      const init = await this.initialize(conn);
+      const fit = fitMcp(specs, init.mcp);
+      const skipped = fit.skipped;
+      const created = await withoutFailingMcp(fit, skipped, (list) => {
+        const params = { cwd, mcpServers: [...this.mcpServers(token), ...list] };
+        return session.runtimeRef
+          ? conn.request<{ sessionId?: string; configOptions?: ConfigOption[] }>("session/resume", { ...params, sessionId: session.runtimeRef })
+          : conn.request<{ sessionId?: string; configOptions?: ConfigOption[] }>("session/new", params);
+      });
+      const acpId = session.runtimeRef ?? created.sessionId;
+      if (!acpId) throw new Error("DSH 没有返回会话编号");
+      this.requireGatewayRoute(profile, created.configOptions);
+      this.remember(created.configOptions, profile);
+      return { conn, acpId, permission, images: init.image, model, catalogModels, gatewayRouting, skipped };
+    } catch (err) {
+      conn.kill();
+      throw this.explain(err);
+    }
+  }
+
+  /** Use the saved ACP reference when resuming. A project draft gets its reference at the first send. */
   private ensureLive(session: Session): Promise<Live> {
     const existing = this.live.get(session.id);
     const profile = this.profile(session.profileId);
@@ -666,37 +696,39 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const pending = this.starting.get(session.id);
     if (pending) return pending;
     const p = (async () => {
-      if (!session.runtimeRef) throw new Error(`session ${session.id} has no DSH session`);
       const workspace = this.store.getWorkspace(session.workspaceId);
       if (!workspace) throw new Error(`workspace ${session.workspaceId} not found`);
-      const permission = dshPermissionMode(session.options.permission);
       if (existing?.conn.alive) await this.release(session.id);
-      const catalogModels = this.ownModels(profile) ?? [];
-      const conn = this.spawn(workspace.path, profile, permission, session.id, session.options.model);
-      let image = false;
+      const draft = this.writable(session.id);
       const extra = this.extraMcp(session.id);
-      let skipped: McpSkipped[] = [];
+      const token = this.options.identities?.tokenFor(session.id);
+      const opened = await this.openAcpSession(workspace.path, profile, draft, extra.specs, token);
+      let linked: Session;
       try {
-        const init = await this.initialize(conn);
-        image = init.image;
-        const fit = fitMcp(extra.specs, init.mcp);
-        skipped = fit.skipped;
-        const token = this.options.identities?.tokenFor(session.id);
-        const resumed = await withoutFailingMcp(fit, skipped, (list) => conn.request<{ configOptions?: ConfigOption[] }>("session/resume", { sessionId: session.runtimeRef, cwd: workspace.path, mcpServers: [...this.mcpServers(token), ...list] }));
-        this.requireGatewayRoute(profile, resumed.configOptions);
-        this.remember(resumed.configOptions, this.profile(session.profileId));
+        const current = this.writable(session.id);
+        if (this.closing) throw new Error("Host 正在退出");
+        linked = current.runtimeRef ? current : this.updateSession(session.id, { runtimeRef: opened.acpId });
       } catch (err) {
-        conn.kill();
-        throw this.explain(err);
+        opened.conn.kill();
+        throw err;
       }
-      const live = this.adopt(session, conn, {}, permission, image, session.options.model, catalogModels, gatewayRouting);
-      live.mcpKey = extra.key;
-      this.tellSkippedMcp(session.id, skipped);
-      await this.applyOptions(session.id, live);
-      return live;
+      return this.adoptOpened(linked, opened, extra.key);
     })().finally(() => this.starting.delete(session.id));
     this.starting.set(session.id, p);
     return p;
+  }
+
+  private async adoptOpened(session: Session, opened: OpenDshSession, mcpKey: string): Promise<Live> {
+    const live = this.adopt(session, opened.conn, {}, opened.permission, opened.images, opened.model, opened.catalogModels, opened.gatewayRouting);
+    live.mcpKey = mcpKey;
+    this.tellSkippedMcp(session.id, opened.skipped);
+    try {
+      await this.applyOptions(session.id, live);
+      return live;
+    } catch (err) {
+      await this.release(session.id);
+      throw this.explain(err);
+    }
   }
 
   private adopt(session: Session, conn: AcpConnection, applied: Live["applied"], permission: DshPermissionMode, images: boolean, model: string | undefined, catalogModels: readonly string[], gatewayRouting: string | null): Live {

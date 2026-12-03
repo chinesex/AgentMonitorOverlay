@@ -16,3 +16,10 @@ export interface HarnessReceipt {
   mode?: "start" | "steer" | "queue";
   error?: string;
 }
+
+/** Admission is durable as soon as this state is returned. The worker settles provider delivery separately. */
+export type HarnessCommandState = Omit<HarnessReceipt, "status"> & {
+  status: "queued" | "dispatching" | HarnessReceipt["status"];
+  /** Available on individual lookups for failed text submissions. */
+  draftText?: string;
+};

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
-import { projectWorkspaces, REMOTE_FORK_SINCE, REMOTE_SEND_NOW_SINCE, type ApprovalDecision, type DecisionRequest, type ModelProfile, type Session, type StudioSettings, type SubsessionSetup, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
+import { projectWorkspaces, REMOTE_FORK_SINCE, REMOTE_SEND_NOW_SINCE, type ApprovalDecision, type DecisionRequest, type HarnessCommand, type HarnessCommandState, type ModelProfile, type Session, type StudioSettings, type SubsessionSetup, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { useSessionItems } from "../host/useSessionItems.js";
 import { useAnnotations } from "../review/useAnnotations.js";
@@ -22,7 +22,7 @@ import type { ReadPlace } from "./readPlace.js";
 
 /** The session's rows, its annotations (a plan's left out: they go with the plan window's 要修改) and which the next message refers to. */
 export function useSessionData(link: HostLink, sessionId: string | null) {
-  const { items } = useSessionItems(link, sessionId);
+  const { items, error } = useSessionItems(link, sessionId);
   const allAnnotations = useAnnotations(link, sessionId);
   // A plan's annotations are the plan window's: they go with its 要修改, not from here (2026-11-09).
   const annotations = useMemo(() => {
@@ -30,30 +30,30 @@ export function useSessionData(link: HostLink, sessionId: string | null) {
     return plans.size ? allAnnotations.filter((a) => !plans.has(a.itemId)) : allAnnotations;
   }, [allAnnotations, items]);
   const annotationRefs = useAnnotationRefs(sessionId, annotations);
-  return { items, annotations, annotationRefs };
+  return { items, annotations, annotationRefs, error };
 }
 
 export type SessionData = ReturnType<typeof useSessionData>;
 
 /** The runtime a session really runs on: a copy's, as the computer it runs on says (远程分支, 2026-11-12). */
-export function sessionRuntime(task: Task, s: Session | null): Session["runtime"] | undefined {
-  return s?.runtime === "remote" ? task.remote?.profiles.find((p) => p.id === s.profileId)?.runtime : s?.runtime;
+export function sessionRuntime(task: Task | null, s: Session | null): Session["runtime"] | undefined {
+  return s?.runtime === "remote" ? task?.remote?.profiles.find((p) => p.id === s.profileId)?.runtime : s?.runtime;
 }
 
 /** Why 分支 is greyed on a copy whose computer runs an older Studio (it does not fork from here). */
-export function forkOffOf(task: Task, copy: CopyStatus | null): string | undefined {
-  return copy && !task.remote?.fork ? `${copy.name} 上的 Studio 要更新到 ${REMOTE_FORK_SINCE} 或更新的版本，才能从这台电脑开分支` : undefined;
+export function forkOffOf(task: Task | null, copy: CopyStatus | null): string | undefined {
+  return copy && !task?.remote?.fork ? `${copy.name} 上的 Studio 要更新到 ${REMOTE_FORK_SINCE} 或更新的版本，才能从这台电脑开分支` : undefined;
 }
 
 /** Whether the session can be branched from here (远程分支 2026-11-12: a copy's on the computer it runs on, as its runtime there allows). */
-export function canFork(task: Task, copy: CopyStatus | null, session: Session | null): boolean {
+export function canFork(task: Task | null, copy: CopyStatus | null, session: Session | null): boolean {
   const runtime = sessionRuntime(task, session);
   return !!session && !session.archivedAt && runtime !== "dsh" && !(runtime === "claude" && session.kind === "sub") && !!session.runtimeRef && (copy ? session.kind !== "sub" && copy.state !== "revoked" : session.runtime !== "remote");
 }
 
 interface SessionThreadProps {
   link: HostLink;
-  task: Task;
+  task: Task | null;
   session: Session | null;
   sessions: readonly Session[];
   tasks: readonly Task[];
@@ -67,6 +67,8 @@ interface SessionThreadProps {
   /** Open decisions (all of them; this session's are picked here). */
   decisions: readonly DecisionRequest[];
   busy: boolean;
+  /** The project thread reports admission first. Legacy task views wait for provider delivery. */
+  admitCommand?(command: HarnessCommand): Promise<HarnessCommandState>;
   /** Runs a Host call; its failure is shown (and `busy` is the caller's while it runs). */
   run<T>(fn: () => Promise<T>): Promise<void>;
   onError(text: string): void;
@@ -86,7 +88,7 @@ interface SessionThreadProps {
   atPassage?: boolean;
 }
 
-export function SessionThread({ link, task, session, sessions, tasks, workspaces, topics, profiles, settings, copy, data, decisions, busy, run, onError, onJump, onForkTurn, onPreview, cover, composerAway, shortView = false, initialScroll, atPassage = false }: SessionThreadProps) {
+export function SessionThread({ link, task, session, sessions, tasks, workspaces, topics, profiles, settings, copy, data, decisions, busy, admitCommand, run, onError, onJump, onForkTurn, onPreview, cover, composerAway, shortView = false, initialScroll, atPassage = false }: SessionThreadProps) {
   const { items, annotations, annotationRefs } = data;
   const profile = (id: string) => profiles.find((p) => p.id === id);
   // The model by name ("GPT-6.1 Sol", "Opus 5.5"), also when it is the profile's default.
@@ -95,7 +97,7 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
   const forkRuntime = sessionRuntime(task, session);
   const forkOff = forkOffOf(task, copy);
   // 立即发送 likewise (2026-11-12): before, its command never got through the relay; an older one never heard it.
-  const sendNowOff = copy && !task.remote?.sendNow ? `${copy.name} 上的 Studio 要更新到 ${REMOTE_SEND_NOW_SINCE} 或更新的版本，才能从这台电脑立即发送` : undefined;
+  const sendNowOff = copy && !task?.remote?.sendNow ? `${copy.name} 上的 Studio 要更新到 ${REMOTE_SEND_NOW_SINCE} 或更新的版本，才能从这台电脑立即发送` : undefined;
   const forkSessionId = canFork(task, copy, session) ? session!.id : null;
   const forkCall = useRef(onForkTurn);
   forkCall.current = onForkTurn;
@@ -125,9 +127,10 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
         const key = JSON.stringify([link.url, session.workspaceId, session.id, body]);
         const attempt = pendingSend.current?.key === key ? pendingSend.current : { key, id: crypto.randomUUID() };
         pendingSend.current = attempt;
-        const receipt = await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, { ...body, commandId: attempt.id, type: "thread.turn.start" });
+        const command = { ...body, commandId: attempt.id, type: "thread.turn.start" } as const;
+        const receipt = admitCommand ? await admitCommand(command) : await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, command);
         if (receipt.status !== "uncertain" && pendingSend.current === attempt) pendingSend.current = null;
-        if (receipt.status !== "accepted") {
+        if (receipt.status === "failed" || receipt.status === "uncertain") {
           onError(receipt.error ?? (receipt.status === "uncertain" ? "发送结果待确认，请先查看会话记录。" : "消息发送失败。"));
           return false;
         }
@@ -145,8 +148,9 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
       await call(link, "POST /api/sessions/:id/interrupt", { id: session.id });
       return;
     }
-    const receipt = await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, { commandId: crypto.randomUUID(), type: "thread.turn.interrupt" });
-    if (receipt.status !== "accepted") throw new Error(receipt.error ?? "停止结果待确认，请查看会话状态。");
+    const command = { commandId: crypto.randomUUID(), type: "thread.turn.interrupt" } as const;
+    const receipt = admitCommand ? await admitCommand(command) : await call(link, "POST /api/workspaces/:projectId/threads/:id/commands", { projectId: session.workspaceId, id: session.id }, command);
+    if (receipt.status === "failed" || receipt.status === "uncertain") throw new Error(receipt.error ?? "停止结果待确认，请查看会话状态。");
   }
   /** 立即发送 a waiting message, 重新发送 one never read (2026-11-02). */
   const deliver = (itemId: string, action: DeliveryAction) => {
@@ -169,14 +173,16 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
       });
   };
 
+  const workspaceId = session?.workspaceId ?? task?.workspaceId;
+  if (!workspaceId) return null;
   return (
-    <FileLinks link={link} workspaceId={session?.workspaceId ?? task.workspaceId} sessionId={session?.id ?? null} onPreview={onPreview} onError={onError} {...(copy ? { remoteTask: task.id } : {})}>
+    <FileLinks link={link} workspaceId={workspaceId} sessionId={session?.id ?? null} onPreview={onPreview} onError={onError} {...(copy && task ? { remoteTask: task.id } : {})}>
       <Thread
         link={link}
         {...(copy ? { remote: { blocked: copy.blocked, revoked: copy.state === "revoked" } } : {})}
         presets={settings?.presets ?? []}
         session={session}
-        {...(task.firstMessage ? { firstMessage: task.firstMessage } : {})}
+        {...(task?.firstMessage ? { firstMessage: task.firstMessage } : {})}
         {...(session && profile(session.profileId) ? { profile: profile(session.profileId)! } : {})}
         profiles={profiles}
         subsessionNotes={settings?.subsessionNotes ?? []}

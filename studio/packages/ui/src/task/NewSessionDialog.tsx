@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { REMOTE_SESSION_TITLE_SINCE, type ModelProfile, type NewSessionInput, type SessionOptions, type Task, type Workspace } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import { Modal } from "../lib/Modal.js";
@@ -10,6 +10,10 @@ import { ModelRow } from "../newtask/ModelRow.js";
 import { PresetChips } from "../newtask/PresetChips.js";
 import { useSettings } from "../settings/useSettings.js";
 import { McpPick, mcpToSend, useMcpOffer } from "../mcp/McpPick.js";
+import { AttachTray } from "../attach/AttachTray.js";
+import { withFileRefs } from "../attach/refs.js";
+import { useAttachments } from "../attach/useAttachments.js";
+import { readSessionDraft, writeSessionDraft } from "./sessionDraft.js";
 
 // 新会话 (2026-11-17, the user: 统一迭代一下 task 下 session 的新会话，也用弹窗的形式吧，不在左侧了，然后创建时允许编辑名称，像常规新任务
 // 一样选择模型、各种内容以及 mcp 选项。控制端 task 内开 session 也做成这样): a dialog instead of the form in the session list.
@@ -44,8 +48,19 @@ type NewSessionDialogProps = {
 );
 
 export function NewSessionDialog({ link, task, workspace, profiles, remote, busy, error, onClose, onStart }: NewSessionDialogProps) {
+  const owner = task ? { task, ...(remote ? { remote } : {}) } : { workspace };
+  return (
+    <Modal className="new-session-dialog" labelledBy="new-session-title" testId="new-session-dialog" busy={busy} onClose={onClose}>
+      <NewSessionForm {...owner} link={link} profiles={profiles} busy={busy} {...(error ? { error } : {})} onClose={onClose} onStart={onStart} />
+    </Modal>
+  );
+}
+
+export function NewSessionForm({ link, task, workspace, profiles, remote, busy, error, onClose, onStart, inline = false, draftKey }: NewSessionDialogProps & { inline?: boolean; draftKey?: string }) {
   const [title, setTitle] = useState("");
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => readSessionDraft(draftKey));
+  const attachments = useAttachments(link);
+  const imageInput = useRef<HTMLInputElement>(null);
   const [pick, setPick] = useState<ModelPick>(() => ({ profileId: remote ? (remote.allowed[0] ?? "") : (defaultProfile(profiles)?.id ?? ""), model: null }));
   const [options, setOptions] = useState<Omit<SessionOptions, "model" | "mcp">>({});
   const [drawer, setDrawer] = useState(false);
@@ -61,7 +76,7 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
     const next = repick(profiles, pick.profileId);
     if (next !== null) choose({ profileId: next, model: null });
   }, [profiles, pick.profileId, remote?.allowed.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
-  const { choices } = useProfileChoices(link, remote ? "" : pick.profileId);
+  const { choices, error: choicesError } = useProfileChoices(link, remote ? "" : pick.profileId);
   const model = !remote && choices ? activeModel(choices, pick.model ? { model: pick.model } : {}) : undefined;
   // The MCP a session of this model would have in the task (a copy's: read on its computer, through the same route).
   const mcpOk = !remote || remote.mcp;
@@ -78,7 +93,7 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
 
   const label = (id: string) => profiles.find((p) => p.id === id)?.label ?? id;
   const titleOff = !!remote && !remote.sessionTitle;
-  const ready = !!pick.profileId && !busy && !remote?.blocked;
+  const ready = !!pick.profileId && !busy && !remote?.blocked && !attachments.uploading && !attachments.failed;
 
   function submit() {
     if (!ready) return;
@@ -90,18 +105,20 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
       rememberProfile(pick.profileId);
       rememberPick(pick);
     }
-    onStart({ profileId: pick.profileId, ...(title.trim() && !titleOff ? { title: title.trim() } : {}), ...(text.trim() ? { text: text.trim() } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) });
+    const message = withFileRefs(text.trim(), attachments.files.map(attachments.refOf));
+    const images = attachments.images.flatMap((image) => image.id ? [image.id] : []);
+    onStart({ profileId: pick.profileId, ...(title.trim() && !titleOff ? { title: title.trim() } : {}), ...(message ? { text: message } : {}), ...(images.length ? { attachments: images } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) });
   }
 
   return (
-    <Modal className="new-session-dialog" labelledBy="new-session-title" testId="new-session-dialog" busy={busy} onClose={onClose}>
-      <div className="fork-head">
+    <>
+      {!inline && <div className="fork-head">
         <span className="modal-title" id="new-session-title">
           新会话
         </span>
         <span className="fork-from">{remote ? `在 ${remote.name} 上的「${task?.title}」里` : `在「${task?.title ?? workspace?.name}」里`}</span>
-      </div>
-      <div className="fork-field">
+      </div>}
+      <div className="fork-field draft-name">
         <span className="fork-label">名称</span>
         <div>
           <input
@@ -119,12 +136,12 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
               }
             }}
             data-testid="new-session-title"
-            autoFocus
+            autoFocus={!inline}
           />
           {titleOff && <span className="settings-hint">{remote!.name} 上的 Studio 要更新到 {REMOTE_SESSION_TITLE_SINCE} 或更新的版本，才能在这里给新会话起名；现在按那边的规则自动起名。</span>}
         </div>
       </div>
-      <div className="fork-field">
+      <div className="fork-field draft-prompt">
         <span className="fork-label">第一句话</span>
         <div>
           <textarea
@@ -132,8 +149,12 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
             aria-label="第一句话"
             rows={3}
             value={text}
-            placeholder="可不写：不写就先开着，等你在对话里发消息。Ctrl+Enter 开始"
-            onChange={(e) => setText(e.target.value)}
+            placeholder={inline ? "描述你想在这个项目里完成的事" : "可不写：不写就先开着，等你在对话里发消息。Ctrl+Enter 开始"}
+            autoFocus={inline}
+            onChange={(e) => { setText(e.target.value); writeSessionDraft(draftKey, e.target.value); }}
+            onPaste={inline && !busy ? attachments.onPaste : undefined}
+            onDragOver={inline && !busy ? attachments.onDragOver : undefined}
+            onDrop={inline && !busy ? attachments.onDrop : undefined}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -142,6 +163,14 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
             }}
             data-testid="new-session-text"
           />
+          {inline && <div className="workspace-draft-attachments">
+            <AttachTray attach={attachments} disabled={busy} />
+            <input ref={imageInput} hidden type="file" multiple accept="image/*" onChange={(event) => {
+              attachments.addDropped(Array.from(event.target.files ?? []));
+              event.target.value = "";
+            }} />
+            <button type="button" className="btn-ghost small" disabled={busy} onClick={() => imageInput.current?.click()}>添加图片</button>
+          </div>}
         </div>
       </div>
       <div className="fork-field">
@@ -180,7 +209,7 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
             {choices ? (
               <PermissionSegments choices={choices} value={options.permission ?? null} onChange={(permission) => setOptions((o) => ({ ...o, permission }))} expanded={morePerms} onExpand={() => setMorePerms(true)} />
             ) : (
-              <span className="settings-hint">正在读取这个模型的选项…</span>
+              <span className="settings-hint">{choicesError ?? (pick.profileId ? "正在读取这个模型的选项…" : "请在模型设置中连接一个渠道。")}</span>
             )}
           </div>
         </div>
@@ -201,13 +230,13 @@ export function NewSessionDialog({ link, task, workspace, profiles, remote, busy
       <div className="fork-actions">
         <span className="settings-hint">{remote ? `会话在 ${remote.name} 上跑，用那边的模型账号` : task ? "同一任务里的会话共用任务的项目文件夹" : "会话在此项目文件夹中运行"}</span>
         <span className="spacer" />
-        <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
+        {!inline && <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
           取消
-        </button>
+        </button>}
         <button type="button" className="btn-primary" disabled={!ready} onClick={submit} data-testid={remote ? "remote-start" : "new-session-start"}>
           {remote ? `在 ${remote.name} 上开始新会话` : "开始新会话"}
         </button>
       </div>
-    </Modal>
+    </>
   );
 }

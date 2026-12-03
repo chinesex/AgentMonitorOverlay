@@ -13,6 +13,7 @@ import { askBookmarkNote } from "./NotePrompt.js";
 import { openMarks, openPassage } from "./open.js";
 import { openViewer } from "../viewer/open.js";
 import { TitleMark, WindowControls, WindowPlaceholder } from "../shell/WindowControls.js";
+import { projectThreadRoute } from "../shell/threadNavigation.js";
 import {
   chatDragText,
   filterGroups,
@@ -674,6 +675,7 @@ function ChatRow({ mark, link, state, focus }: { mark: ChatMark; link: HostLink;
   const sessionTitle = session?.title || mark.sessionTitle || "会话";
   const from = task ? `${task.title} · ${sessionTitle}` : sessionTitle;
   const gone = !mark.exists;
+  const canOpen = !!task || !!projectThreadRoute(state, mark.sessionId);
   const long = mark.quote.length > 280 || mark.quote.split("\n").length > 6;
 
   return (
@@ -722,8 +724,8 @@ function ChatRow({ mark, link, state, focus }: { mark: ChatMark; link: HostLink;
           <button
             type="button"
             className="mk-link"
-            disabled={gone || !task}
-            title={gone ? "原来的回复已经不在了" : task ? "在主窗口打开这段对话，定位到这段话" : "这是专题会话，到专题页里打开"}
+            disabled={gone || !canOpen}
+            title={gone ? "原来的回复已经不在了" : canOpen ? "在主窗口打开这段对话，定位到这段话" : "这是专题会话，到专题页里打开"}
             onClick={() => openPassage(mark)}
             data-testid="mark-open-passage"
           >

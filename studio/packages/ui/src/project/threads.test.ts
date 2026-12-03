@@ -22,4 +22,9 @@ describe("project conversations", () => {
     ]);
     expect(visible).toEqual([{ task, session: fork }, { task, session }]);
   });
+
+  it("opens independently owned threads without manufacturing board tasks", () => {
+    const owned = { ...session, id: "project-owned", taskId: null };
+    expect(projectThreads("game", [], [owned, { ...owned, id: "outside", workspaceId: "other" }])).toEqual([{ task: null, session: owned }]);
+  });
 });

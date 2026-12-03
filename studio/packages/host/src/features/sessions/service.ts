@@ -59,6 +59,18 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     return this.harness.dispatch(workspaceId, sessionId, command);
   }
 
+  admitHarnessCommand(workspaceId: Id, sessionId: Id, command: unknown) {
+    return this.harness.admit(workspaceId, sessionId, command);
+  }
+
+  harnessCommandState(workspaceId: Id, sessionId: Id, commandId: Id) {
+    return this.harness.state(workspaceId, sessionId, commandId);
+  }
+
+  recentHarnessCommands(workspaceId: Id, sessionId: Id) {
+    return this.harness.recent(workspaceId, sessionId);
+  }
+
   recoverHarnessCommands(): void {
     this.harness.recover();
   }
@@ -258,6 +270,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
   async fork(sessionId: Id, body: unknown = {}): Promise<Session> {
     const s = this.requireSession(sessionId);
     if (s.archivedAt) throw new HostError("read_only", "archived sessions cannot be forked");
+    if (!s.taskId && !s.topicId) this.requireLiveWorkspace(s.workspaceId);
     // 远程分支 (2026-11-12): a copy's branch is made where the task runs; its copy comes back here (RemoteCopies.fork).
     if (s.runtime === "remote") return this.f.remote.forkCopy(s.id, (body && typeof body === "object" ? body : {}) as ForkRequest);
     if (s.runtime === "dsh") throw new HostError("bad_request", "DeepSeek 会话不能分支：DSH 不支持");
@@ -277,6 +290,10 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     if (mcp) options.mcp = mcp;
     const through = pick ? { turnId: pick.turnId, ...(s.runtime === "claude" && pick.forkPoint ? { forkPoint: pick.forkPoint } : {}) } : undefined;
     const child = await this.wrap(() => this.runtime.fork(s.id, { ...(profileId ? { profileId } : {}), ...(through ? { through } : {}), title, peer: b.as === "peer", options }));
+    if (!s.taskId && !s.topicId && this.store.getWorkspace(s.workspaceId)?.archivedAt) {
+      await this.archive(child.id);
+      throw new HostError("read_only", "项目已归档");
+    }
     // Its conversation in Studio: what the model remembers (the copied transcript or thread), ending where it was cut.
     // Told as they go in: the list may have read the new session already.
     const add = (input: SessionItemInput) => this.publish({ type: "item.appended", item: this.store.appendItem(input) });
@@ -434,9 +451,12 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
   async startPeer(fromSessionId: Id, input: { text?: unknown; model?: unknown; title?: unknown; report?: unknown; workspace?: unknown; permission?: unknown; effort?: unknown; forPerson?: unknown; setup?: unknown; fast?: unknown; mcp?: unknown }): Promise<Session> {
     const from = this.requireSession(fromSessionId);
     if (from.kind === "sub") throw new HostError("bad_request", "子 agent 不能开 AMO 会话：交给你的主会话来开。");
-    if (!from.taskId) throw new HostError("bad_request", "你是专题会话，没有自己的任务：开任务要用 task_plan_propose 提案。");
-    const task = this.requireTask(from.taskId);
-    if (task.archivedAt) throw new HostError("read_only", "这个任务已归档，不能再开会话");
+    if (!from.taskId && from.topicId) throw new HostError("bad_request", "你是专题会话，没有自己的任务：开任务要用 task_plan_propose 提案。");
+    const task = from.taskId ? this.requireTask(from.taskId) : null;
+    if (task?.archivedAt || from.archivedAt) throw new HostError("read_only", "这个任务或会话已归档，不能再开会话");
+    const home = this.requireLiveWorkspace(task?.workspaceId ?? from.workspaceId);
+    const workspace = input.workspace === undefined || input.workspace === null || input.workspace === "" ? home : this.workspaceByRef(input.workspace);
+    if (!task && workspace.id !== home.id) throw new HostError("bad_request", "项目会话只能在所属项目内开会话");
     const text = boundedText(input.text, "text", 20_000);
     const title = input.title === undefined || input.title === null || input.title === "" ? null : boundedText(input.title, "title", 100);
     if (input.fast !== undefined && input.fast !== null && typeof input.fast !== "boolean") throw new HostError("bad_request", "fast must be true or false");
@@ -453,10 +473,9 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     const forPerson = input.forPerson === true;
     if (forPerson && input.report === true) throw new HostError("bad_request", "forPerson 的会话是给人自己推进的，结果不回到你这里：去掉 report");
     const report = input.report === true;
-    const workspace = input.workspace === undefined || input.workspace === null || input.workspace === "" ? this.requireLiveWorkspace(task.workspaceId) : this.workspaceByRef(input.workspace);
     // 远程 (step 2, 「授权范围」): a task granted to a paired device keeps its sessions in its own project and on the
     // models allowed for remote use (another one is swapped for the default allowed one, and the new session told).
-    const remote = this.f.remote.grants.limitDelegation(task.id, { profileId: picked.profileId, elsewhere: workspace.id !== task.workspaceId });
+    const remote = task ? this.f.remote.grants.limitDelegation(task.id, { profileId: picked.profileId, elsewhere: workspace.id !== home.id }) : undefined;
     if (remote?.note) picked = { profileId: remote.profileId };
     const profileId = picked.profileId;
     // 设置 → 子会话's defaults for this model (2026-11-05, the user's choice): used for what the agent leaves out.
@@ -493,32 +512,41 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
       }
     }
     // Checked alone: startSession puts the task's latest choices under it.
-    const mcp = this.f.mcp.chooseFor(workspace.id, task.id, this.requireProfile(profileId).runtime, input.mcp, {});
+    const mcp = this.f.mcp.chooseFor(workspace.id, task?.id ?? null, this.requireProfile(profileId).runtime, input.mcp, {});
     if (mcp) options = { ...options, mcp };
-    const elsewhere = workspace.id !== task.workspaceId;
+    const elsewhere = workspace.id !== home.id;
+    const scope = task ? "任务" : "项目";
     const message = [
-      forPerson ? `【本任务的会话「${from.title || "未命名会话"}」应人的要求开启：人会在这里和你一起推进】` : `【由本任务的会话「${from.title || "未命名会话"}」开启】`,
+      forPerson ? `【本${scope}的会话「${from.title || "未命名会话"}」应人的要求开启：人会在这里和你一起推进】` : `【由本${scope}的会话「${from.title || "未命名会话"}」开启】`,
       ...(elsewhere ? [`（你在项目「${isCommon(workspace) ? "公共目录" : workspace.name}」的文件夹 ${workspace.path} 里工作，和任务本身的项目不同。）`] : []),
       ...(remote?.note ? [remote.note] : []),
       text,
       ...(setup?.extra ? ["", `【人对这个子会话补充的话（@${setup.name}）】`, setup.extra] : []),
       "",
       forPerson
-        ? `（这个会话是同一任务里的另一个会话（${from.id}）替人通过 AMO Studio 开的，之后听人的。要告诉那个会话什么，用 mailbox_send 给会话 ${from.id}。）`
+        ? `（这个会话是同一${scope}里的另一个会话（${from.id}）替人通过 AMO Studio 开的，之后听人的。要告诉那个会话什么，用 mailbox_send 给会话 ${from.id}。）`
         : report
-          ? `（这个会话是同一任务里的另一个会话（${from.id}）通过 AMO Studio 开的。每一轮做完后，你最后的回复会自动转给它（被人停下或出错时也会告诉它）；中途要告诉它什么，用 mailbox_send 给会话 ${from.id}。）`
-          : `（这个会话是同一任务里的另一个会话（${from.id}）通过 AMO Studio 开的。要告诉它什么，用 mailbox_send 给会话 ${from.id}。）`,
+          ? `（这个会话是同一${scope}里的另一个会话（${from.id}）通过 AMO Studio 开的。每一轮做完后，你最后的回复会自动转给它（被人停下或出错时也会告诉它）；中途要告诉它什么，用 mailbox_send 给会话 ${from.id}。）`
+          : `（这个会话是同一${scope}里的另一个会话（${from.id}）通过 AMO Studio 开的。要告诉它什么，用 mailbox_send 给会话 ${from.id}。）`,
       // Claude's read-only is plan mode (2026-11-09): its prompt ends with ExitPlanMode, which Studio declines in a
       // session opened this way (ClaudeAsks) — said up front so the result is not written twice.
       ...(!forPerson && options?.permission === PERMISSIONS.claude["read-only"] ? ["（你是以只读方式开的，用的是 Claude 的计划模式。这里没有人审批计划：做完直接把结果写成最后的回复，不要调用 ExitPlanMode。）"] : []),
     ].join("\n");
-    const started = await this.f.tasks.startSession({ taskId: task.id, topicId: null }, workspace, { profileId, text: message, ...(options ? { options } : {}) });
+    const inputForSession = { profileId, text: message, ...(options ? { options } : {}) };
+    const created = task
+      ? { session: await this.f.tasks.startSession({ taskId: task.id, topicId: null }, workspace, inputForSession) }
+      : await this.f.tasks.createProjectThread(workspace.id, { ...inputForSession, ...(title ? { title } : {}) });
+    const started = created.session;
     // 委派 (10-22): the session list shows it under the caller; otherwise it is a main session like any other. One for
     // the person stands on its own, beside the caller.
     if (!forPerson) this.store.setSessionStartedBy(started.id, from.id);
     const session = report ? this.store.setSessionReportTo(started.id, from.id) : this.store.getSession(started.id)!;
     this.publish({ type: "session.upserted", session });
-    const named = title ? await this.renameSession(session.id, title).catch(() => session) : session;
+    if (created.firstTurn) {
+      const outcome = await this.dispatchHarnessCommand(workspace.id, session.id, { commandId: created.firstTurn.commandId, type: "thread.turn.start", text: message });
+      if (outcome.status !== "accepted") throw new HostError("runtime_error", `已创建会话 ${session.id}。${outcome.error ?? "首条消息未能送达，请检查会话。"}`);
+    }
+    const named = title && title !== session.title ? await this.renameSession(session.id, title).catch(() => session) : session;
     // A quick turn may have ended before the session was marked.
     if (report) this.checkReport(this.requireSession(named.id));
     return named;
@@ -541,7 +569,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     const title = boundedText(input.title, "title", 100);
     if (id !== from.id) {
       const s = this.store.getSession(id);
-      if (!s || s.startedBy !== from.id || s.taskId !== from.taskId) throw new HostError("bad_request", `会话 ${id} 不是你用 session_start 开的，不能改名：只能改你自己，或你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
+      if (!ownsPeer(from, s)) throw new HostError("bad_request", `会话 ${id} 不是你用 session_start 开的，不能改名：只能改你自己，或你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
     }
     return this.renameSession(id, title);
   }
@@ -551,7 +579,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     if (typeof input.sessionId !== "string" || !input.sessionId) throw new HostError("bad_request", "sessionId is required");
     if (input.sessionId === from.id) throw new HostError("bad_request", "不能归档你自己：只能归档你用 session_start 开的会话。");
     const s = this.store.getSession(input.sessionId);
-    if (!s || s.startedBy !== from.id || s.taskId !== from.taskId) throw new HostError("bad_request", `会话 ${input.sessionId} 不是你用 session_start 开的，不能归档：只能归档你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
+    if (!ownsPeer(from, s)) throw new HostError("bad_request", `会话 ${input.sessionId} 不是你用 session_start 开的，不能归档：只能归档你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
     if (s.archivedAt) throw new HostError("bad_request", `会话 ${s.id} 已经归档了`);
     if (busy(s) && input.stop !== true) throw new HostError("conflict", `会话「${s.title || s.id}」还在跑（${s.status}），归档会打断它这一轮：等它做完再归档，或者带 stop: true 停掉它再归档。`);
     if (busy(s)) await this.interrupt(s.id).catch(() => undefined);
@@ -570,7 +598,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     if (typeof input.sessionId !== "string" || !input.sessionId) throw new HostError("bad_request", "sessionId is required");
     if (input.sessionId === from.id) throw new HostError("bad_request", "不能发给你自己：只能发给你用 session_start 开的会话。");
     const s = this.store.getSession(input.sessionId);
-    if (!s || s.startedBy !== from.id || s.taskId !== from.taskId) throw new HostError("bad_request", `会话 ${input.sessionId} 不是你用 session_start 开的，不能往里发：只能发给你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
+    if (!ownsPeer(from, s)) throw new HostError("bad_request", `会话 ${input.sessionId} 不是你用 session_start 开的，不能往里发：只能发给你自己开的会话（人开的、别的会话开的、forPerson 开给人的都不行）。`);
     if (s.archivedAt) throw new HostError("bad_request", `会话 ${s.id} 已经归档了：要接着做就用 session_start 开个新的。`);
     const text = boundedText(input.text, "text", 20_000);
     const { delivered, waiting } = await this.inbox.put(s.id, `【开启你的会话「${from.title || "未命名会话"}」（${from.id}）发来】\n${text}`, { kind: "send", from: from.title || "未命名会话", sessionId: from.id });
@@ -775,6 +803,11 @@ const PERMISSION_ORDER: Record<PeerRuntime, string[]> = {
 
 function isPeerRuntime(runtime: string): runtime is PeerRuntime {
   return runtime in PERMISSIONS;
+}
+
+function ownsPeer(from: Session, peer: Session | undefined): peer is Session {
+  if (!peer || peer.startedBy !== from.id || peer.taskId !== from.taskId) return false;
+  return from.taskId !== null || (peer.workspaceId === from.workspaceId && peer.topicId === from.topicId);
 }
 
 /** The level a permission amounts to across CLIs: 0 read-only, 1 write (anything between), 2 full. */

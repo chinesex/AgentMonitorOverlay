@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { isCommon } from "@amo-studio/protocol";
 import { OPEN_SETTINGS_EVENT } from "./mcp/shared.js";
 import type { Scope } from "./board/Board.js";
 import { ScopeNav } from "./board/ScopeNav.js";
+import { ProjectSidebar } from "./project/ProjectSidebar.js";
 import { useHostState } from "./host/useHostState.js";
+import type { Passage } from "./host/client.js";
 import { QuickStart } from "./newtask/QuickStart.js";
 import { CoworkHandoffs } from "./teamrelay/Cowork.js";
-import { indexTaskSessions } from "./lib/status.js";
+import { indexTaskSessions, needsPerson } from "./lib/status.js";
 import { useUnreadMail } from "./collab/useInbox.js";
 import { useOpenDecisions } from "./collab/DecisionPanel.js";
 import { useChecklist } from "./collab/ChecklistPanel.js";
@@ -25,6 +27,7 @@ import { VIEWS } from "./features.js";
 import { experimentalOn, featureOn, FeaturesProvider } from "./lib/features.js";
 import { openMarks, useMarksShortcut } from "./marks/open.js";
 import { navHistory, useNavHistory } from "./shell/navHistory.js";
+import { projectThreadRoute, viewIsOpen } from "./shell/threadNavigation.js";
 import type { MarksTarget } from "./marks/logic.js";
 import { openReview } from "./gitreview/open.js";
 import { openViewer } from "./viewer/open.js";
@@ -45,9 +48,12 @@ import { RemoteDialog } from "./remote/RemoteDialog.js";
 
 /** Placeholder until the Host is connected (hooks run before the early return). */
 const NO_LINK = { url: "", token: "" };
+type NavigationTarget = { taskId: string; sessionId?: string; passage?: Passage; topicId?: string; calloutId?: string; settings?: "remote" };
+const isWorkspaceView = (view: View) => view.kind === "home" || view.kind === "project" || view.kind === "thread";
 
 export function App() {
   const host = useHostState();
+  const ready = host.kind === "ready" ? host.state : null;
   // Where the workbench was left, again after a restart or reload (2026-10-15; shell/lastPlace).
   const [scope, setScope] = useState<Scope>(() => readPlace().scope);
   const [view, setShownView] = useState<View>(() => readPlace().view);
@@ -63,17 +69,14 @@ export function App() {
   }, [view, scope]);
   const nav = useNavHistory();
   const go = (dir: -1 | 1) => {
-    const state = host.kind === "ready" ? host.state : null;
-    const place = navHistory.step(dir, ({ view }) => {
-      if (view.kind === "task") return !!state?.tasks.some((task) => task.id === view.taskId);
-      if (view.kind === "project") return !!state?.workspaces.some((workspace) => workspace.id === view.workspaceId && !workspace.archivedAt && !isCommon(workspace));
-      return true;
-    });
+    const place = navHistory.step(dir, ({ view }) => !!ready && viewIsOpen(ready, view));
     if (!place) return;
     restoring.current = true;
     setScope(place.scope);
     // A task page opens again (nav), on that session, read to where it was.
-    setShownView(place.view.kind === "task" ? { ...place.view, nav: Date.now(), ...(place.scroll !== undefined ? { scroll: place.scroll } : {}) } : { ...place.view });
+    const next = place.view;
+    const reading = place.scroll !== undefined ? { scroll: place.scroll } : {};
+    setShownView(next.kind === "task" ? { ...next, nav: Date.now(), ...reading } : next.kind === "thread" ? { ...next, ...reading } : { ...next });
   };
   const goRef = useRef(go);
   goRef.current = go;
@@ -97,10 +100,13 @@ export function App() {
     };
   }, []);
   // A task or new-task page remembers where it was opened from (stage 14), whoever opens it: its "←" goes back there.
-  const setView = (next: View) => {
-    if (next.kind === "project") setScope((current) => current.kind === "workspace" && current.id === next.workspaceId ? current : { kind: "workspace", id: next.workspaceId });
+  const setView = useCallback((next: View) => {
+    if ("workspaceId" in next && next.workspaceId) {
+      const id = next.workspaceId;
+      setScope((current) => current.kind === "workspace" && current.id === id ? current : { kind: "workspace", id });
+    }
     setShownView((current) => withOrigin(next, current));
-  };
+  }, []);
   const focus = useFocusToggle();
   const unreadMail = useUnreadMail(host.kind === "ready" ? host.link : NO_LINK);
   const openDecisions = useOpenDecisions(host.kind === "ready" ? host.link : NO_LINK);
@@ -130,24 +136,34 @@ export function App() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
 
-  // Ctrl N: the quick bar from anywhere; Ctrl Shift N: the draft task page.
+  // Use the conversation shortcut in the primary workspace and keep quick start in the task tools.
+  const scopeNow = useRef(scope);
+  scopeNow.current = scope;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "n") return;
       e.preventDefault();
-      if (e.shiftKey) {
+      if (!isWorkspaceView(viewNow.current)) {
+        if (e.shiftKey) { setQuickOpen(false); setView({ kind: "new" }); }
+        else setQuickOpen(true);
+      } else if (e.shiftKey) {
+        setQuickOpen(true);
+      } else {
         setQuickOpen(false);
-        setView({ kind: "new" });
-      } else setQuickOpen(true);
+        const current = scopeNow.current;
+        setView({ kind: "home", ...(current.kind === "workspace" ? { workspaceId: current.id } : {}) });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [setView]);
 
   // 书签 (2026-10-19; 文件标记 before): the topic in front — the task's, or the one the board is scoped to — and its project.
   const marksTarget = (): MarksTarget => {
-    if (view.kind === "task" && host.kind === "ready") {
-      const task = host.state.tasks.find((t) => t.id === view.taskId);
+    if ((view.kind === "task" || view.kind === "thread") && ready) {
+      const taskId = view.kind === "task" ? view.taskId : ready.sessions.find((session) => session.id === view.sessionId)?.taskId;
+      const task = taskId ? ready.tasks.find((t) => t.id === taskId) : undefined;
+      if (!task && view.kind === "thread") return { workspaceId: view.workspaceId };
       return task ? { topicId: task.topicId ?? "none", workspaceId: task.workspaceId, taskId: task.id } : {};
     }
     if (scope.kind === "topic") return { topicId: scope.id };
@@ -199,42 +215,58 @@ export function App() {
   // Where the window was when Focus asked it to go somewhere (2026-10-26: 「在工作台打开」 that seemed to do nothing).
   const viewNow = useRef(view);
   viewNow.current = view;
-  useEffect(
-    () =>
-      // From Focus: a task (and session), or the board when no task is named (scheduler proposals).
-      // From the bookmarks window too: a passage to scroll to and flash.
-      window.amo?.onNavigate?.(({ taskId, sessionId, passage, topicId, calloutId, settings: settingsPage }) => {
-        // 远程 (2026-10-29): Focus's 「去处理」 on a pairing or task request → the 远程 dialog (设置 → 远程 before it was its
-        // own; the shell still asks with `settings: "remote"`).
-        if (settingsPage === "remote") {
-          setSettingsOpen(false);
-          setRemoteOpen(true);
-          return;
-        }
-        const was = viewNow.current;
-        const modal = document.querySelector<HTMLElement>("[aria-modal='true'], .modal-backdrop");
-        window.amo?.trace?.({
-          where: "#main navigate",
-          to: { taskId, sessionId: sessionId ?? null },
-          from: was.kind === "task" ? { task: was.taskId, session: was.sessionId ?? null } : was.kind,
-          modal: modal ? (modal.getAttribute("aria-label") ?? modal.querySelector("[aria-label]")?.getAttribute("aria-label") ?? modal.className) : null,
-          visible: document.visibilityState,
-        });
-        // 画布审阅 (2026-10-27): a topic's canvas, a question on it opened.
-        if (!taskId && topicId) {
-          setScope({ kind: "topic", id: topicId });
-          setView({ kind: "canvas", ...(calloutId ? { callout: calloutId } : {}), nav: Date.now() });
-          return;
-        }
-        setView(taskId ? { kind: "task", taskId, ...(sessionId ? { sessionId } : {}), ...(sessionId && passage ? { passage } : {}), nav: Date.now() } : { kind: "board" });
-      }),
-    [],
-  );
+  const pendingNavigation = useRef<NavigationTarget | null>(null);
+  const navigateFromShell = useRef<(target: NavigationTarget) => void>(() => undefined);
+  navigateFromShell.current = (target) => {
+    pendingNavigation.current = null;
+    const { taskId, sessionId, passage, topicId, calloutId, settings: settingsPage } = target;
+    // Focus still opens pairing requests with the old `settings: "remote"` target.
+    if (settingsPage === "remote") {
+      setSettingsOpen(false);
+      setRemoteOpen(true);
+      return;
+    }
+    const was = viewNow.current;
+    const modal = document.querySelector<HTMLElement>("[aria-modal='true'], .modal-backdrop");
+    window.amo?.trace?.({
+      where: "#main navigate",
+      to: { taskId, sessionId: sessionId ?? null },
+      from: was.kind === "task" ? { task: was.taskId, session: was.sessionId ?? null } : was.kind === "thread" ? { session: was.sessionId } : was.kind,
+      modal: modal ? (modal.getAttribute("aria-label") ?? modal.querySelector("[aria-label]")?.getAttribute("aria-label") ?? modal.className) : null,
+      visible: document.visibilityState,
+    });
+    if (sessionId) {
+      if (!ready) {
+        pendingNavigation.current = target;
+        return;
+      }
+      const thread = projectThreadRoute(ready, sessionId, taskId);
+      if (thread && (!taskId || isWorkspaceView(was))) {
+        setView({ ...thread, ...(passage ? { passage } : {}) });
+        return;
+      }
+    }
+    if (!taskId && topicId) {
+      setScope({ kind: "topic", id: topicId });
+      setView({ kind: "canvas", ...(calloutId ? { callout: calloutId } : {}), nav: Date.now() });
+      return;
+    }
+    setView(taskId ? { kind: "task", taskId, ...(sessionId ? { sessionId } : {}), ...(sessionId && passage ? { passage } : {}), nav: Date.now() } : { kind: "board" });
+  };
+  useEffect(() => window.amo?.onNavigate?.((target) => navigateFromShell.current(target)), []);
+  useEffect(() => {
+    if (!ready || !pendingNavigation.current) return;
+    const target = pendingNavigation.current;
+    pendingNavigation.current = null;
+    navigateFromShell.current(target);
+  }, [ready]);
 
-  // A place come back to that is gone (a deleted task, an archived topic or project): the board, everything in scope.
-  const ready = host.kind === "ready" ? host.state : null;
   const snapshotSessions = ready?.sessions;
   const { byTask: sessionsByTask, waitingTaskIds } = useMemo(() => indexTaskSessions(snapshotSessions ?? []), [snapshotSessions]);
+  const waitingProjectSessions = useMemo(() => {
+    const projects = new Set(ready?.workspaces.filter((workspace) => !workspace.archivedAt && !isCommon(workspace)).map((workspace) => workspace.id));
+    return (snapshotSessions ?? []).filter((session) => !session.archivedAt && !session.taskId && !session.topicId && session.runtime !== "remote" && projects.has(session.workspaceId) && needsPerson(session.status)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [ready?.workspaces, snapshotSessions]);
   // 「AMO 娘」 (2026-10-26): while she is the 桌宠, the top-left icon and the window's are hers (focus/mascot.ts).
   const seenHere = useSessionSeen();
   const seen = ready ? withGrants(seenHere, ready.tasks, ready.sessions) : seenHere;
@@ -242,8 +274,9 @@ export function App() {
   useEffect(() => window.amo?.setAppIcon?.(mascot?.file ?? null), [mascot?.file]);
   useEffect(() => {
     if (!ready) return;
-    if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView({ kind: "board" });
-    if (view.kind === "project" && !ready.workspaces.some((w) => w.id === view.workspaceId && !w.archivedAt && !isCommon(w))) setShownView({ kind: "board" });
+    if (view.kind === "task" && !viewIsOpen(ready, view)) setShownView({ kind: "home" });
+    const project = "workspaceId" in view ? ready.workspaces.find((workspace) => workspace.id === view.workspaceId) : undefined;
+    if (project?.archivedAt || isCommon(project)) setShownView({ kind: "home" });
     const gone =
       (scope.kind === "topic" && !ready.topics.some((t) => t.id === scope.id && !t.archivedAt)) ||
       (scope.kind === "workspace" && !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt));
@@ -254,7 +287,6 @@ export function App() {
     return (
       <div className="app">
         <TopBar onView={() => undefined} needs={0} scopeName="" focus={focus} />
-        <ViewBar views={VIEWS.filter((d) => !d.experimental)} view={view} scope={scope} onView={() => undefined} onNew={() => undefined} search={<SearchBox state={null} onOpen={() => undefined} disabled />} disabled />
         <div className="placeholder" data-testid="host-status">
           {host.kind === "connecting" ? "正在连接 Host…" : `未连接：${host.reason}`}
         </div>
@@ -274,7 +306,7 @@ export function App() {
   for (const d of openDecisions) if (d.taskId) decisionsByTask.set(d.taskId, (decisionsByTask.get(d.taskId) ?? 0) + 1);
   // A task needs the person when a session waits for approval or review, or an agent asked for a decision.
   // Pending scheduler proposals wait for the person too (one each: they are not tasks yet).
-  let needs = planning ? proposals.length : 0;
+  let needs = waitingProjectSessions.length + (planning ? proposals.length : 0);
   for (const task of state.tasks) {
     if (!task.archivedAt && (waitingTaskIds.has(task.id) || decisionsByTask.has(task.id))) needs++;
   }
@@ -290,17 +322,25 @@ export function App() {
     experimental,
     setView,
   };
-  // A page of a feature that was just turned off falls back to the board.
-  const shown: View = views.some((d) => d.kind === view.kind) ? view : { kind: "board" };
+  // A page of a feature that was just turned off falls back to the conversation workspace.
+  const shown: View = views.some((d) => d.kind === view.kind) ? view : { kind: "home" };
   const def = views.find((d) => d.kind === shown.kind) as ViewDef<typeof shown.kind> | undefined;
+  const workspaceShell = isWorkspaceView(shown);
+  const workspaceId = ("workspaceId" in shown ? shown.workspaceId : undefined)
+    ?? (scope.kind === "workspace" ? scope.id : undefined)
+    ?? (shown.kind === "home" ? state.workspaces.find((workspace) => !workspace.archivedAt && !isCommon(workspace))?.id : undefined);
+  const workspaceHome = () => setView({ kind: "home", ...(workspaceId ? { workspaceId } : {}) });
   // "+ 新任务" over a canvas works as the canvas's own: the task goes into that topic and "←" returns to the canvas.
   const liveTopics = state.topics.filter((t) => !t.archivedAt);
   const canvasTopic = shown.kind === "canvas" ? ((scope.kind === "topic" ? liveTopics.find((t) => t.id === scope.id) : undefined) ?? liveTopics[0]) : undefined;
   // 搜索: a task, a task's session, or a topic's own session (on that topic's canvas).
   const openHit = (hit: SearchHit) => {
     if (hit.kind === "task") setView({ kind: "task", taskId: hit.id, nav: Date.now() });
-    else if (hit.taskId) setView({ kind: "task", taskId: hit.taskId, sessionId: hit.id, nav: Date.now() });
-    else if (hit.topicId) {
+    else {
+      const thread = projectThreadRoute(state, hit.id, hit.taskId ?? undefined);
+      if (thread && (!hit.taskId || workspaceShell)) { setView(thread); return; }
+      if (hit.taskId) { setView({ kind: "task", taskId: hit.taskId, sessionId: hit.id, nav: Date.now() }); return; }
+      if (!hit.topicId) return;
       setScope({ kind: "topic", id: hit.topicId });
       setView({ kind: "canvas" });
     }
@@ -308,11 +348,15 @@ export function App() {
 
   return (
     <FeaturesProvider disabled={disabled}>
-    <div className="app">
+    <div className={workspaceShell ? "app workspace-shell" : "app"}>
       <TopBar
         mark={mascot?.src}
         onView={setView}
         needs={needs}
+        onAttention={() => {
+          const pending = waitingProjectSessions[0];
+          setView(pending ? { kind: "thread", workspaceId: pending.workspaceId, sessionId: pending.id } : { kind: "board" });
+        }}
         scopeName={scopeName}
         focus={focus}
         onMarks={() => openMarks(marksTarget())}
@@ -322,7 +366,7 @@ export function App() {
       />
       <DevUiBar link={link} dir={settings?.devUiDir ?? null} />
       <div className="body">
-        <ScopeNav
+        {workspaceShell ? <ProjectSidebar link={link} live={live} view={shown} {...(workspaceId ? { workspaceId } : {})} workspaces={state.workspaces} tasks={state.tasks} sessions={state.sessions} search={<SearchBox state={state} onOpen={openHit} />} onView={setView} onSettings={() => setSettingsOpen({ at: Date.now() })} /> : <ScopeNav
           link={link}
           workspaces={state.workspaces}
           topics={state.topics}
@@ -333,21 +377,22 @@ export function App() {
           live={live}
           onScope={(s) => {
             setScope(s);
-            setView(s.kind === "workspace" ? { kind: "project", workspaceId: s.id } : { kind: "board" });
+            setView({ kind: "board" });
           }}
           onSettings={() => setSettingsOpen({ at: Date.now() })}
           // 全景 (11-04): from the left column, not a tab; a task opened from it counts as in it.
           panorama={views.some((d) => d.kind === "panorama") ? { current: shown.kind === "panorama" || ("back" in shown && shown.back?.kind === "panorama"), open: () => setView({ kind: "panorama" }) } : undefined}
-        />
+        />}
         <div className="main-col">
-          <ViewBar
+          {!workspaceShell && <ViewBar
             views={views}
             view={shown}
             scope={scope}
             onView={setView}
+            onWorkspace={workspaceHome}
             onNew={() => setView(canvasTopic ? { kind: "new", topicId: canvasTopic.id, back: { kind: "canvas" } } : { kind: "new" })}
             search={<SearchBox state={state} onOpen={openHit} />}
-          />
+          />}
           {/* A page that fails to render says so; the title bar, the left column and the sessions carry on. */}
           <main className="main">
             <PaneBoundary resetKey={JSON.stringify(shown)}>{def?.render(shown as never, ctx)}</PaneBoundary>

@@ -12,9 +12,13 @@ import type { ReadPlace } from "../task/readPlace.js";
 export const PROJECT_SECTIONS = ["sessions", "build", "settings", "tables", "mcp"] as const;
 export type ProjectSection = (typeof PROJECT_SECTIONS)[number];
 export type ProjectView = { kind: "project"; workspaceId: string; section?: ProjectSection };
+export type HomeView = { kind: "home"; workspaceId?: string };
+export type ThreadView = { kind: "thread"; workspaceId: string; sessionId: string; passage?: Passage; scroll?: ReadPlace };
 
 export type View =
   | { kind: "board" }
+  | HomeView
+  | ThreadView
   | ProjectView
   /** `callout`: a question on the canvas to open (from Focus, 画布审阅 2026-10-27); `nav` changes with each ask. */
   | { kind: "canvas"; callout?: string; nav?: number }
@@ -28,7 +32,7 @@ export type View =
    */
   | { kind: "task"; taskId: string; sessionId?: string; nav?: number; back?: View; created?: boolean; passage?: Passage; scroll?: ReadPlace };
 
-const BACK_LABEL: Partial<Record<View["kind"], string>> = { board: "看板", canvas: "画布", panorama: "全景", project: "项目" };
+const BACK_LABEL: Partial<Record<View["kind"], string>> = { home: "会话", thread: "会话", board: "看板", canvas: "画布", panorama: "全景", project: "项目" };
 
 /** Where a page's "←" goes and what it says. */
 export function backTo(back: View | undefined): { view: View; label: string } {

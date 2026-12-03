@@ -11,6 +11,9 @@ export function sessionsRoutes(service: HostService): Route[] {
     route("PATCH /api/sessions/:id", ({ params, body }) => service.sessions.renameSession(params.id!, obj(body).title), { remoteCopy: "forward" }),
     route("GET /api/sessions/:id/items", ({ params, query }) => service.sessions.items(params.id!, Number(query.get("after") ?? 0) || 0, Number(query.get("tail") ?? 0) || 0)),
     route("POST /api/workspaces/:projectId/threads/:id/commands", ({ params, body }) => service.sessions.dispatchHarnessCommand(params.projectId, params.id, body)),
+    route("POST /api/workspaces/:projectId/threads/:id/commands/admit", ({ params, body }) => service.sessions.admitHarnessCommand(params.projectId, params.id, body)),
+    route("GET /api/workspaces/:projectId/threads/:id/commands", ({ params }) => service.sessions.recentHarnessCommands(params.projectId, params.id)),
+    route("GET /api/workspaces/:projectId/threads/:id/commands/:commandId", ({ params }) => service.sessions.harnessCommandState(params.projectId, params.id, params.commandId)),
     route("POST /api/sessions/:id/messages", ({ params, body }) => {
       const b = obj(body);
       const attachments = b.attachments ?? [];

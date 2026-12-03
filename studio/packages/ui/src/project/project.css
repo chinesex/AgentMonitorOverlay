@@ -25,8 +25,27 @@
 .project-thread-state { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .project-thread-state i { width: 6px; height: 6px; border-radius: 50%; }
 .project-thread time { text-align: right; color: var(--text-faint); white-space: nowrap; }
-.project-empty, .project-sync { color: var(--text-dim); }
+.project-empty { color: var(--text-dim); }
 .project-page .game-project-body, .project-page .edit-project-mcp { max-height: none; overflow: visible; }
+
+.workspace-home { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: clamp(24px, 6vw, 72px) clamp(18px, 4vw, 54px); }
+.workspace-home-frame, .workspace-first-project { width: 100%; max-width: 780px; margin: 0 auto; }
+.workspace-home-head { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; justify-content: space-between; margin-bottom: 20px; }
+.workspace-home h1 { font-size: clamp(24px, 3vw, 34px); line-height: 1.2; font-weight: 650; margin: 0; }
+.workspace-first-project { max-width: 540px; display: grid; gap: 18px; }
+.workspace-project-picker { display: flex; align-items: center; gap: 8px; color: var(--text-dim); }
+.workspace-project-picker select { min-width: min(160px, 35vw); max-width: min(260px, 52vw); }
+.workspace-draft { display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: clamp(14px, 3vw, 24px); }
+.workspace-draft .draft-prompt { order: -1; grid-template-columns: minmax(0, 1fr); padding: 0 0 14px; border-bottom: 1px solid var(--border); }
+.workspace-draft .draft-prompt textarea { min-height: 108px; width: 100%; resize: vertical; padding: 10px 12px; }
+.workspace-draft-attachments { display: grid; justify-items: start; gap: 4px; }
+.workspace-draft .fork-input { min-width: 0; }
+.workspace-draft .fork-actions { padding-top: 12px; margin-top: 4px; border-top: 1px solid var(--border); }
+.workspace-thread { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.workspace-thread-path { display: flex; flex: none; align-items: center; gap: 8px; padding: 4px 14px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.workspace-thread-content { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.workspace-thread-notice { padding: 7px 16px; border-bottom: 1px solid var(--border); }
+.workspace-thread-notice pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @container (max-width: 475px) {
   .project-sections { column-gap: 10px; }

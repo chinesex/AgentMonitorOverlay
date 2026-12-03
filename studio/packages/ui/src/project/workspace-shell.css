@@ -1,0 +1,40 @@
+.workspace-shell { --nav-w: clamp(208px, 21vw, 280px); }
+.workspace-shell .topbar { border-bottom-width: 1px; }
+.workspace-nav { flex: 0 0 var(--nav-w); display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border); background: var(--bg-nav); }
+.workspace-nav-start { display: grid; gap: 8px; padding: 15px 13px 12px; }
+.workspace-nav-start .search-box { width: 100%; }
+.workspace-nav-start .search-pop { left: 0; right: auto; width: min(420px, calc(100vw - 28px)); }
+.workspace-nav-create { width: 100%; justify-content: flex-start; text-align: left; }
+.workspace-nav-create span { margin-right: 6px; font-size: 16px; line-height: 0; }
+.workspace-nav-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 9px 14px; }
+.workspace-project-heading { display: flex; align-items: center; justify-content: space-between; min-height: 29px; margin: 0 4px 3px; padding: 0 3px; color: var(--text-dim); font-size: 12px; font-weight: 600; }
+.workspace-nav-icon, .workspace-project-toggle, .workspace-project-link, .workspace-thread-link, .workspace-project-tools button, .workspace-tools-links button { border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.workspace-nav-icon { flex: none; width: 23px; height: 23px; color: var(--text-dim); border-radius: var(--r-btn); font-size: 16px; line-height: 1; }
+.workspace-nav-icon:hover, .workspace-project-toggle:hover, .workspace-project-row:hover, .workspace-thread-link:hover, .workspace-project-tools button:hover, .workspace-tools-links button:hover { background: var(--chip); color: var(--text); }
+.workspace-project-row { display: flex; align-items: center; gap: 2px; height: 32px; padding-right: 4px; border-radius: var(--r-btn); }
+.workspace-project-row[data-active] { background: var(--chip); }
+.workspace-project-toggle { display: grid; place-items: center; padding: 0; width: 22px; height: 25px; margin-left: 2px; border-radius: var(--r-btn); color: var(--text-dim); font-size: 16px; }
+.workspace-project-toggle[aria-expanded="true"] span { transform: rotate(90deg); }
+.workspace-project-link { flex: 1; display: flex; gap: 6px; align-items: center; height: 100%; min-width: 0; padding: 0; text-align: left; font-size: 13px; font-weight: 600; }
+.workspace-project-link span, .workspace-thread-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.workspace-project-link svg, .workspace-tools-links svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.15; stroke-linejoin: round; }
+.workspace-project-add { color: var(--text-faint); }
+.workspace-thread-list { margin: 0 0 5px 19px; padding: 1px 0 1px 6px; list-style: none; border-left: 1px solid var(--border); }
+.workspace-thread-link { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 7px; text-align: left; border-radius: var(--r-btn); color: var(--text-dim); font-size: 12px; }
+.workspace-thread-link[aria-current="page"], .workspace-project-tools button[aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 600; }
+.workspace-thread-name { flex: 1; }
+.workspace-thread-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; }
+.workspace-thread-kind, .workspace-thread-empty { font-size: 11px; color: var(--text-faint); }
+.workspace-thread-empty { min-height: 26px; padding: 4px 7px; }
+.workspace-nav-register { display: flex; flex-direction: column; gap: 7px; margin: 4px 4px 10px; }
+.workspace-nav-tools { padding: 5px 10px; border-top: 1px solid var(--border); }
+.workspace-project-tools, .workspace-tools-links { display: flex; gap: 3px; }
+.workspace-project-tools button, .workspace-tools-links button { flex: 1; min-height: 28px; padding: 3px 5px; border-radius: var(--r-btn); color: var(--text-dim); font-size: 12px; }
+.workspace-tools-links button { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.workspace-nav-footer { border-top: 1px solid var(--border); display: flex; padding: 5px 9px; }
+
+@media (max-width: 680px) {
+  .workspace-shell { --nav-w: clamp(130px, 31vw, 203px); }
+  .workspace-nav-start { padding-inline: 8px; }
+  .workspace-project-tools { flex-wrap: wrap; }
+}

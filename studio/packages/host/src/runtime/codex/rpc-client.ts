@@ -9,10 +9,12 @@ export type ClientMethod = codex.ClientRequest["method"];
 export type ParamsOf<M extends ClientMethod> = Extract<codex.ClientRequest, { method: M }>["params"];
 export type ServerNotification = codex.ServerNotification;
 export type ServerRequest = codex.ServerRequest;
+export const CODEX_CLIENT_NAME = "xplatform";
 
 /** Responses for the methods the Host uses. Others resolve to `unknown`. */
 export interface ResponseMap {
   initialize: codex.InitializeResponse;
+  "model/list": codex.v2.ModelListResponse;
   "thread/start": codex.v2.ThreadStartResponse;
   "thread/resume": codex.v2.ThreadResumeResponse;
   "thread/fork": codex.v2.ThreadForkResponse;
@@ -97,7 +99,7 @@ export class CodexRpcClient extends EventEmitter<CodexRpcClientEvents> {
       // 'close' follows and does the cleanup.
     });
     await this.request("initialize", {
-      clientInfo: { name: options.clientName ?? "amo-studio", title: "AMO Studio", version: options.clientVersion ?? "0.0.0" },
+      clientInfo: { name: options.clientName ?? CODEX_CLIENT_NAME, title: "XPlatform", version: options.clientVersion ?? "0.0.0" },
     } as ParamsOf<"initialize">);
     this.notify("initialized");
   }

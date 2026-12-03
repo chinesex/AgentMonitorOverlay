@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,8 @@ export async function launchStudio(
     mockModel?: boolean;
     env?: Record<string, string>;
     root?: string;
+    /** Existing task tool specs start on the Board. "workspace" uses the product's unseeded default. */
+    initialView?: "board" | "workspace";
     /** Behave as the portable build in this folder, with its saved data dir. */
     portable?: { dir: string; dataDir: string };
     /**
@@ -51,6 +53,7 @@ export async function launchStudio(
 ): Promise<Studio> {
   const root = options.root ?? mkdtempSync(join(tmpdir(), "amo-studio-e2e-"));
   const dataDir = options.portable?.dataDir ?? join(root, "data");
+  const seedBoard = options.initialView !== "workspace" && !existsSync(join(dataDir, "electron", "Local Storage"));
   const codexHome = join(root, "codex-home");
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(codexHome, { recursive: true });
@@ -99,6 +102,14 @@ export async function launchStudio(
     },
     { view: options.transcriptView ?? "verbose", sidebar: options.taskSidebar ?? true, focusCollapsed: options.focusCollapsed ?? false },
   );
+  if (seedBoard) {
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("amo.e2eBoardSeeded")) return;
+      sessionStorage.setItem("amo.e2eBoardSeeded", "1");
+      localStorage.setItem("amo.lastPlace", JSON.stringify({ version: 2, view: { kind: "board" }, scope: { kind: "all" } }));
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+  }
 
   async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
     const info = JSON.parse(readFileSync(join(dataDir, "host.json"), "utf8")) as { url: string };

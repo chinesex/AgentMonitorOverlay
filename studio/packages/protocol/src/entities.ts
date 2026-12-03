@@ -167,7 +167,7 @@ export interface Session {
   parentId: Id | null;
   kind: SessionKind;
   /**
-   * 委派 (2026-10-22): the session of the same task that started this main session with session_start. It stays a main
+   * 委派 (2026-10-22): the session with the same owner that started this main session with session_start. It stays a main
    * session in every way (archived on its own, takes relays); only the session list shows it under that one. Absent: none.
    */
   startedBy?: Id;
@@ -183,7 +183,10 @@ export interface Session {
   forkOf?: { sessionId: Id; turn: number };
   runtime: SessionRuntime;
   profileId: Id;
-  /** A task session runs in its task's workspace; a topic session in any of the topic's projects or the common space. */
+  /**
+   * The project that owns this session when taskId and topicId are both null. A task session runs in its task's
+   * workspace. A topic session runs in any of the topic's projects or the common space.
+   */
   workspaceId: Id;
   title: string;
   status: SessionStatus;

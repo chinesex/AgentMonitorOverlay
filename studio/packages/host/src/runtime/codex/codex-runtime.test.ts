@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Attachment, HostEvent, ModelProfile, Session, SessionItem, Workspace } from "@amo-studio/protocol";
 import { Store } from "../../store/store.js";
+import { MCP_SESSION_HEADER, McpIdentities } from "../../mcp/identity.js";
 import { describeReview, CodexRuntime } from "./codex-runtime.js";
 import { FakeServers } from "./fake-servers.test-support.js";
 import { CodexRpcClient } from "./rpc-client.js";
@@ -13,6 +14,7 @@ const PROFILES: ModelProfile[] = [
 let store: Store;
 let servers: FakeServers;
 let runtime: CodexRuntime;
+let identities: McpIdentities;
 let events: HostEvent[];
 let workspace: Workspace;
 let taskId: string;
@@ -20,7 +22,8 @@ let taskId: string;
 beforeEach(() => {
   store = new Store(":memory:");
   servers = new FakeServers(PROFILES);
-  runtime = new CodexRuntime({ store, servers, profiles: PROFILES });
+  identities = new McpIdentities(store);
+  runtime = new CodexRuntime({ store, servers, profiles: PROFILES, identities });
   events = [];
   runtime.on("event", (e) => events.push(e));
   workspace = store.addWorkspace({ path: "C:/sandbox/ws", name: "ws" });
@@ -45,6 +48,32 @@ const lastAgent = (sessionId: string) => items(sessionId).filter((i): i is Extra
 const idle = (id: string) => () => session(id).status === "idle" && !items(id).some((i) => i.type === "agent" && i.streaming);
 
 describe("CodexRuntime", () => {
+  it("persists and edits an unbound project session without opening Codex, then binds the first turn to the same ID", async () => {
+    const draft = await runtime.startSession({ taskId: null, topicId: null, profileId: "p-ds", workspace });
+    expect(session(draft.id)).toMatchObject({ workspaceId: workspace.id, taskId: null, topicId: null, runtimeRef: null, status: "idle" });
+    await runtime.rename(draft.id, "项目排查");
+    await runtime.setOptions(draft.id, { model: "chosen-model", permission: "read-only" });
+    await runtime.listCommands(draft.id);
+    await runtime.interrupt(draft.id);
+    await expect(runtime.attachInfo(draft.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(servers.fakes.size).toBe(0);
+
+    await runtime.sendMessage(draft.id, "first");
+    await until(() => lastAgent(draft.id)?.markdown === "FAKE: first" && idle(draft.id)(), "first project turn");
+    await runtime.sendMessage(draft.id, "second");
+    await until(() => lastAgent(draft.id)?.markdown === "FAKE: second" && idle(draft.id)(), "second project turn");
+    const bound = session(draft.id);
+    const fake = servers.fakes.get("p-ds")!;
+    expect(store.listSessions()).toEqual([bound]);
+    expect(bound).toMatchObject({ id: draft.id, workspaceId: workspace.id, taskId: null, topicId: null, runtimeRef: expect.any(String), title: "项目排查" });
+    const starts = fake.calls.filter((call) => call.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.params).toMatchObject({ cwd: workspace.path, model: "chosen-model", sandbox: "read-only" });
+    const token = (starts[0]!.params as { config: { "mcp_servers.amo.http_headers": Record<string, string> } }).config["mcp_servers.amo.http_headers"][MCP_SESSION_HEADER];
+    expect(identities.sessionFor(token)).toBe(draft.id);
+    expect(new Set(events.flatMap((event) => event.type === "session.upserted" ? [event.session.id] : []))).toEqual(new Set([draft.id]));
+  });
+
   it("starts a session, streams the reply and settles to idle", async () => {
     const s = await runtime.startSession({ taskId, topicId: null, profileId: "p-ds", workspace, text: "hello" });
     expect(s.runtimeRef).toBeTruthy();
@@ -339,8 +368,12 @@ describe("CodexRuntime", () => {
     fake.expireToken();
     const usage = await runtime.usage("p-default", true);
     expect(usage).toMatchObject({ note: null, windows: [{ label: "5 小时", usedPercent: 32 }, { label: "每周", usedPercent: 8 }] });
-    expect(fake.calls.map((c) => c.method).filter((m) => m.startsWith("account/"))).toEqual(["account/rateLimits/read", "account/read", "account/rateLimits/read"]);
-    expect(fake.calls.find((c) => c.method === "account/read")!.params).toEqual({ refreshToken: true });
+    // Codex versions with unit parameters reject a JSON map on either quota read.
+    expect(fake.calls.filter((c) => c.method.startsWith("account/"))).toEqual([
+      { method: "account/rateLimits/read", params: undefined },
+      { method: "account/read", params: { refreshToken: true } },
+      { method: "account/rateLimits/read", params: undefined },
+    ]);
   });
 });
 

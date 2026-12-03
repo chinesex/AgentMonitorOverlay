@@ -59,6 +59,18 @@ describe("后退 / 前进 history", () => {
     expect(step(s, 1, alive)).toBeNull();
   });
 
+  it("treats another project draft or thread as a new place and restores where the thread was read", () => {
+    const draft: Place = { view: { kind: "home", workspaceId: "p1" }, scope: all };
+    const other: Place = { view: { kind: "home", workspaceId: "p2" }, scope: all };
+    const thread: Place = { view: { kind: "thread", workspaceId: "p1", sessionId: "s1" }, scope: all };
+    const read = { block: 3, offset: 120, top: 2400 };
+    let state = visit(visit(visit(EMPTY, draft), other), thread);
+    state = noteScroll(state, "s1", read);
+    state = visit(state, { ...thread, view: { kind: "thread", workspaceId: "p1", sessionId: "s2" } });
+    expect(state.back).toHaveLength(3);
+    expect(step(state, -1, alive)?.place).toEqual({ ...thread, scroll: read });
+  });
+
   it("skips (and drops) places that are gone", () => {
     const s = visit(visit(visit(EMPTY, board), task("gone", "s1")), task("t2", "s2"));
     const r = step(s, -1, (p) => !(p.view.kind === "task" && p.view.taskId === "gone"))!;

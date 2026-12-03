@@ -10,7 +10,7 @@ import { withoutHostEnv } from "../agent-env.js";
 import { lowerAgentPriority } from "../priority.js";
 import { codexServerSpec, profileGone, type CodexProviderDef } from "../profiles.js";
 import { resolveCodexCommand, type CodexCommand } from "./command.js";
-import { CodexRpcClient } from "./rpc-client.js";
+import { CODEX_CLIENT_NAME, CodexRpcClient } from "./rpc-client.js";
 import { codexHomeOf, desktopHostedToolArgs } from "./desktop-tools.js";
 import { mcpFits } from "../mcp-launch.js";
 
@@ -32,6 +32,8 @@ export interface CodexServerHandle {
   /** Capability token. Only ever passed to clients and, through an env var, to attached TUIs. */
   token: string;
   client: CodexRpcClient;
+  /** Only available for a server this manager started, not one adopted after Host restarted. */
+  modelCatalog?: { cacheFile: string; spawnedAt: number };
 }
 
 export interface CodexServerManagerEvents {
@@ -50,6 +52,7 @@ export interface CodexServerManagerOptions {
   cwd: string;
   /** Extra env for every server, e.g. CODEX_HOME for tests. */
   env?: Record<string, string>;
+  clientVersion?: string;
   providers?: Record<string, CodexProviderDef>;
   codexCommand?: CodexCommand;
   portRange?: readonly [number, number];
@@ -70,6 +73,7 @@ interface Entry {
   child: ChildProcess | null;
   pid: number | null;
   handle: CodexServerHandle | null;
+  modelCatalog?: CodexServerHandle["modelCatalog"];
   starting: Promise<CodexServerHandle> | null;
   failures: number;
   restartTimer: NodeJS.Timeout | null;
@@ -231,10 +235,12 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
     const cmd = this.options.codexCommand ?? resolveCodexCommand();
     const tokenFile = this.tokenFile(entry.profileId);
     // Not the Host's own variables (agent-env.ts); cmd.env puts ELECTRON_RUN_AS_NODE back when codex.js needs it.
-    const env = withoutWindowsApps({ ...(this.options.baseEnv?.() ?? {}), ...withoutHostEnv(process.env), ...cmd.env, ...this.options.env, ...spec.env });
+    const env = withoutWindowsApps({ CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME, ...(this.options.baseEnv?.() ?? {}), ...withoutHostEnv(process.env), ...cmd.env, ...this.options.env, ...spec.env });
     // The Codex desktop app's browser and computer-use tools cannot work without the app as their host (desktop-tools.ts).
-    const desktopOff = desktopHostedToolArgs(codexHomeOf(env));
+    const codexHome = codexHomeOf(env);
+    const desktopOff = desktopHostedToolArgs(codexHome);
     const args = [...cmd.prefixArgs, "app-server", ...spec.configArgs, ...desktopOff, "--listen", `ws://127.0.0.1:${entry.port}`, "--ws-auth", "capability-token", "--ws-token-file", tokenFile];
+    entry.modelCatalog = { cacheFile: join(codexHome, "models_cache.json"), spawnedAt: Date.now() };
     const child = spawn(cmd.command, args, {
       cwd: this.options.cwd,
       env,
@@ -288,8 +294,8 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
 
   private async connect(entry: Entry, timeoutMs: number): Promise<CodexServerHandle> {
     const url = `ws://127.0.0.1:${entry.port}`;
-    const client = await CodexRpcClient.connect({ url, token: entry.token, connectTimeoutMs: timeoutMs });
-    const handle: CodexServerHandle = { profileId: entry.profileId, url, port: entry.port, token: entry.token, client };
+    const client = await CodexRpcClient.connect({ url, token: entry.token, clientVersion: this.options.clientVersion, connectTimeoutMs: timeoutMs });
+    const handle: CodexServerHandle = { profileId: entry.profileId, url, port: entry.port, token: entry.token, client, modelCatalog: entry.modelCatalog };
     entry.handle = handle;
     client.once("close", () => {
       if (entry.handle === handle) entry.handle = null;

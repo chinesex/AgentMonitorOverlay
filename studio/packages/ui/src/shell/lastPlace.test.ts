@@ -16,7 +16,13 @@ describe("last place", () => {
     delete (globalThis as { localStorage?: unknown }).localStorage;
   });
 
-  it("starts on the board, everything in scope", () => {
+  it("starts in a conversation draft and migrates the former board and new-task entry points", () => {
+    expect(readPlace()).toEqual({ view: { kind: "home" }, scope: { kind: "all" } });
+    store.set("amo.lastPlace", JSON.stringify({ view: { kind: "board" }, scope: { kind: "workspace", id: "game" } }));
+    expect(readPlace()).toEqual({ view: { kind: "home", workspaceId: "game" }, scope: { kind: "workspace", id: "game" } });
+    store.set("amo.lastPlace", JSON.stringify({ view: { kind: "new" }, scope: { kind: "workspace", id: "game" } }));
+    expect(readPlace()).toEqual({ view: { kind: "home", workspaceId: "game" }, scope: { kind: "workspace", id: "game" } });
+    savePlace({ kind: "board" }, { kind: "all" });
     expect(readPlace()).toEqual({ view: { kind: "board" }, scope: { kind: "all" } });
   });
 
@@ -27,13 +33,13 @@ describe("last place", () => {
     expect(readPlace()).toEqual({ view: { kind: "task", taskId: "t1", sessionId: "s2", back: { kind: "canvas" } }, scope: { kind: "topic", id: "p1" } });
   });
 
-  it("comes back to the canvas; other pages come back as the board", () => {
+  it("comes back to the canvas; transient pages come back to the draft", () => {
     savePlace({ kind: "canvas" }, { kind: "workspace", id: "w1" });
     expect(readPlace().view).toEqual({ kind: "canvas" });
     savePlace({ kind: "new" }, { kind: "all" });
     expect(readPlace().view).toEqual({ kind: "new" });
     savePlace({ kind: "review" } as never, { kind: "all" });
-    expect(readPlace().view).toEqual({ kind: "board" });
+    expect(readPlace().view).toEqual({ kind: "home" });
   });
 
   it("keeps the most recent hundred tasks' sessions", () => {
@@ -53,5 +59,11 @@ describe("last place", () => {
     savePlace({ kind: "task", taskId: "t1", sessionId: "fork", back: view }, scope);
     rememberSession("t1", "fork");
     expect(readPlace()).toEqual({ view: { kind: "task", taskId: "t1", sessionId: "fork", back: view }, scope });
+  });
+
+  it("restores the selected project and thread independently of its former task", () => {
+    const view = { kind: "thread", workspaceId: "game", sessionId: "branch" } as const;
+    savePlace({ ...view, scroll: { block: 3, offset: 40, top: 120 } }, { kind: "all" });
+    expect(readPlace()).toEqual({ view, scope: { kind: "workspace", id: "game" } });
   });
 });
