@@ -141,6 +141,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(node -p 'process.arch')" = "$TARGET_ARCH"
+          if [[ "$TARGET_PLATFORM" == win ]]; then
+            node -e 'require("node:child_process").execFileSync("vp.exe", ["--version"], {stdio:"inherit"})'
+          fi
           version=${RELEASE_TAG#v}
           node scripts/update-release-package-versions.ts "$version"
           vp run build:desktop:bundle

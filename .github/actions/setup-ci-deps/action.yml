@@ -50,8 +50,14 @@ runs:
       if: steps.vp_cache.outputs.cache-hit == 'true'
       shell: bash
       run: |
-        echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
-        "$HOME/.vite-plus/bin/vp" env use "${{ steps.vp.outputs.node }}"
+        vite_bin="$HOME/.vite-plus/bin"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          # Node's native child processes need a Windows PATH entry, even when Git Bash can find vp.
+          cygpath -aw "$vite_bin" >> "$GITHUB_PATH"
+        else
+          printf '%s\n' "$vite_bin" >> "$GITHUB_PATH"
+        fi
+        "$vite_bin/vp" env use "${{ steps.vp.outputs.node }}"
 
     # vp gives each Node.js download attempt 10 minutes by default, so one
     # stalled stream holds the job that long. It retries 3 times and resumes
