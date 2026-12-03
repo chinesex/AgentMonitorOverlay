@@ -1,0 +1,75 @@
+name: XPlatform release builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win32, arch: x64, runner: windows-2025 }
+          - { platform: win32, arch: arm64, runner: windows-11-arm }
+          - { platform: darwin, arch: x64, runner: macos-15-intel }
+          - { platform: darwin, arch: arm64, runner: macos-15 }
+          - { platform: linux, arch: x64, runner: ubuntu-24.04 }
+          - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: studio
+    env:
+      TARGET_PLATFORM: ${{ matrix.platform }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Download and verify Electron
+        run: |
+          version=$(node -p 'require("./node_modules/electron/package.json").version')
+          asset="electron-v$version-$TARGET_PLATFORM-$TARGET_ARCH.zip"
+          root_url="https://github.com/electron/electron/releases/download/v$version"
+          mkdir -p release/runtime release/assets release/smoke
+          curl -fsSL --retry 2 "$root_url/$asset" -o "release/$asset"
+          curl -fsSL --retry 2 "$root_url/SHASUMS256.txt" -o release/SHASUMS256.txt
+          node -e '
+            const { createHash } = require("node:crypto");
+            const { readFileSync } = require("node:fs");
+            const file = process.argv[1];
+            const line = readFileSync("release/SHASUMS256.txt", "utf8").split(/\r?\n/).find(line => line.endsWith(" *" + file));
+            if (!line || createHash("sha256").update(readFileSync("release/" + file)).digest("hex") !== line.split(" ")[0]) process.exit(1);
+          ' "$asset"
+          unzip -q "release/$asset" -d release/runtime
+      - name: Package and smoke test
+        run: |
+          node scripts/package-github-release.mjs release/assets --platform "$TARGET_PLATFORM" --arch "$TARGET_ARCH" --runtime release/runtime
+          if [[ "$TARGET_PLATFORM" == linux ]]; then
+            tar -xzf release/assets/*.tar.gz -C release/smoke
+          else
+            unzip -q release/assets/*.zip -d release/smoke
+          fi
+          if [[ "$TARGET_PLATFORM" == darwin ]]; then
+            codesign --verify --deep --strict release/smoke/XPlatform/XPlatform.app
+          fi
+          node scripts/smoke-github-release.mjs release/smoke/XPlatform "$TARGET_ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xplatform-${{ matrix.platform }}-${{ matrix.arch }}
+          path: studio/release/assets/*
+          compression-level: 0
+          if-no-files-found: error
