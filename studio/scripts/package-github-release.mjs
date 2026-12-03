@@ -113,13 +113,18 @@ function createArchive(archive, stage, platform) {
   } else if (process.platform === "darwin") {
     execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", join(stage, APP), archive], { stdio: "inherit" });
   } else if (process.platform === "win32") {
-    // System tar.exe can crash while creating a ZIP on Windows runners. Use the native ZIP implementation.
+    // ZIP entry names use forward slashes even when PowerShell runs on Windows.
     const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const createZip = [
       "$ErrorActionPreference = 'Stop'",
       "Add-Type -AssemblyName System.IO.Compression.FileSystem",
-      "[System.IO.Compression.ZipFile]::CreateFromDirectory($env:XPLATFORM_ZIP_SOURCE, $env:XPLATFORM_ZIP_TARGET, [System.IO.Compression.CompressionLevel]::Optimal, $true)",
-    ].join("; ");
+      "$root = $env:XPLATFORM_ZIP_SOURCE",
+      "$zip = [System.IO.Compression.ZipFile]::Open($env:XPLATFORM_ZIP_TARGET, 'Create')",
+      "try { Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {",
+      "  $name = $_.FullName.Substring($root.Length + 1).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')",
+      `  [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, '${APP}/' + $name, 'Optimal')`,
+      "} } finally { $zip.Dispose() }",
+    ].join("\n");
     execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", createZip], {
       stdio: "inherit",
       env: { ...process.env, XPLATFORM_ZIP_SOURCE: join(stage, APP), XPLATFORM_ZIP_TARGET: archive },

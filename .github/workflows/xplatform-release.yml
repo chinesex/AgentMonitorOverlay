@@ -95,7 +95,6 @@ jobs:
           shopt -s nullglob
           assets=(release/assets/*.zip release/assets/*.tar.gz)
           test "${#assets[@]}" = 1
-          sha256sum "${assets[0]}"
           gh release upload "$RELEASE_TAG" "${assets[0]}" --clobber
   checksums:
     if: inputs.release_tag != ''
