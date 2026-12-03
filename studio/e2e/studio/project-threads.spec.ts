@@ -40,7 +40,7 @@ test("opens a project's live conversations, creates a thread there, and returns 
     await project.getByRole("button", { name: "本地化与数值表" }).click();
     await expect(project.getByRole("button", { name: "检查并预览差异" })).toBeVisible();
     await project.getByRole("button", { name: "MCP", exact: true }).click();
-    await expect(project.getByRole("button", { name: "添加项目 MCP" })).toBeVisible();
+    await expect(project.getByRole("button", { name: "连接 Figma 桌面" })).toBeVisible();
 
     const offered = page.waitForRequest((request) => {
       const url = new URL(request.url());
