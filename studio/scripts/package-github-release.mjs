@@ -113,8 +113,17 @@ function createArchive(archive, stage, platform) {
   } else if (process.platform === "darwin") {
     execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", join(stage, APP), archive], { stdio: "inherit" });
   } else if (process.platform === "win32") {
-    const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
-    execFileSync(tar, ["-a", "-cf", archive, "-C", stage, APP], { stdio: "inherit" });
+    // System tar.exe can crash while creating a ZIP on Windows runners. Use the native ZIP implementation.
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const createZip = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+      "[System.IO.Compression.ZipFile]::CreateFromDirectory($env:XPLATFORM_ZIP_SOURCE, $env:XPLATFORM_ZIP_TARGET, [System.IO.Compression.CompressionLevel]::Optimal, $true)",
+    ].join("; ");
+    execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", createZip], {
+      stdio: "inherit",
+      env: { ...process.env, XPLATFORM_ZIP_SOURCE: join(stage, APP), XPLATFORM_ZIP_TARGET: archive },
+    });
   } else {
     execFileSync("zip", ["-q", "-r", "-y", archive, APP], { cwd: stage, stdio: "inherit" });
   }
