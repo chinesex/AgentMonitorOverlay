@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ChecklistItem, DecisionRequest, ExperimentalFeature, MailMessage, OptionalFeature, ScheduleProposal, StateSnapshot, TodoItem } from "@amo-studio/protocol";
+import type { ChecklistItem, DecisionRequest, ExperimentalFeature, MailMessage, OptionalFeature, ScheduleProposal, Session, StateSnapshot, TodoItem } from "@amo-studio/protocol";
 import type { HostLink, Passage } from "../host/client.js";
 import type { Scope } from "../board/Board.js";
 import type { ReadPlace } from "../task/readPlace.js";
@@ -60,6 +60,7 @@ export interface ViewContext {
   link: HostLink;
   state: StateSnapshot;
   scope: Scope;
+  sessionsByTask: ReadonlyMap<string, readonly Session[]>;
   data: AppData;
   /** Optional features turned off (设置 → 功能). */
   disabled: readonly OptionalFeature[];

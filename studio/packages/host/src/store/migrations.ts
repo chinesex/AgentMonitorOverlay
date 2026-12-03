@@ -3,6 +3,9 @@
 
 export type Migration = string | { sql: string; foreignKeysOff: true };
 
+// The transcript query and its partial index use the same predicate so SQLite can use the index.
+export const PENDING_QUESTION_OR_APPROVAL = "type IN ('question', 'approval') AND json_extract(body, '$.state') = 'pending'";
+
 export const MIGRATIONS: readonly Migration[] = [
   // 1: initial schema
   `
@@ -388,5 +391,9 @@ export const MIGRATIONS: readonly Migration[] = [
   );
   CREATE INDEX harness_commands_session ON harness_commands(session_id);
   CREATE INDEX harness_commands_pending ON harness_commands(status) WHERE status IN ('queued', 'dispatching');
+  `,
+  // 29: loading the latest messages also shows pending questions and approvals from before them.
+  `
+  CREATE INDEX items_pending_questions_and_approvals ON items(session_id, seq) WHERE ${PENDING_QUESTION_OR_APPROVAL};
   `,
 ];

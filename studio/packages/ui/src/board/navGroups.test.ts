@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectGroup } from "@amo-studio/protocol";
+import type { ProjectGroup, Task } from "@amo-studio/protocol";
 import { fromProjectGroups, fromTopicGroups, groupEntries, joinGroup, moveGroup, toProjectGroups, toTopicGroups, type NavGroup } from "./navGroups.js";
+import { summarizeNavTasks } from "./navTasks.js";
 
 const group = (id: string, members: string[]): NavGroup => ({ id, name: id, description: "", members });
 const groups = [group("client", ["a", "b"]), group("tools", ["c"])];
 const projects = ["c", "b", "x", "a"].map((id) => ({ id }));
+
+it("counts live tasks per project and topic and ignores waiting sessions on archived tasks", () => {
+  const tasks = [
+    { id: "a", workspaceId: "p1", topicId: "topic" },
+    { id: "b", workspaceId: "p1", topicId: null },
+    { id: "c", workspaceId: "p2", topicId: "topic" },
+    { id: "d", workspaceId: "p3", topicId: "archived-topic", archivedAt: "2026-12-01" },
+  ] as Task[];
+  const summary = summarizeNavTasks(tasks, new Set(["c", "d"]));
+  expect(summary.total).toBe(3);
+  expect([...summary.projectCounts]).toEqual([["p1", 2], ["p2", 1]]);
+  expect([...summary.topicCounts]).toEqual([["topic", 2]]);
+  expect([...summary.waitingProjects]).toEqual(["p2"]);
+  expect([...summary.waitingTopics]).toEqual(["topic"]);
+});
 
 describe("项目分组", () => {
   it("splits the projects by group, keeping the order they come in", () => {

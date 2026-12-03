@@ -4,7 +4,28 @@ XPlatform 是一个面向游戏策划的桌面工作台。为每个项目绑定�
 
 随它一起的还有两个可以单独使用的小程序：**AMO Reviewer**（Git Review 和查看器）和 **AMO 便签**。
 
-**[快速开始 →](studio/docs/tutorial/showcase.md)**　·　[详细教程](studio/docs/tutorial/index.md)
+**[下载 XPlatform v1.0.0](#下载)**　·　[快速开始](studio/docs/tutorial/showcase.md)　·　[详细教程](studio/docs/tutorial/index.md)
+
+## 下载
+
+| 系统 | Intel／AMD 64 位 | ARM64 | 解压后启动 |
+|---|---|---|---|
+| Windows | [下载 x64](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-windows-x64.zip) | [下载 ARM64](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-windows-arm64.zip) | `XPlatform.exe` |
+| macOS | [下载 Intel](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-macos-x64.zip) | [下载 Apple 芯片版](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-macos-arm64.zip) | `XPlatform.app` |
+| Linux | [下载 x64](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-linux-x64.tar.gz) | [下载 ARM64](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/XPlatform-1.0.0-linux-arm64.tar.gz) | `./launch-xplatform` |
+
+[v1.0.0 发布说明](https://github.com/chinesex/AgentMonitorOverlay/releases/tag/v1.0.0) · [SHA-256 校验文件](https://github.com/chinesex/AgentMonitorOverlay/releases/download/v1.0.0/SHA256SUMS.txt) · [历史版本](https://github.com/chinesex/AgentMonitorOverlay/releases)
+
+Windows 初次启动可选择数据目录。macOS 默认使用 `~/Library/Application Support/XPlatform`，Linux 默认使用 `~/.config/XPlatform`（遵循 `XDG_CONFIG_HOME`）。三个系统都可用 `AMO_STUDIO_DATA_DIR` 指定数据目录。
+
+首次使用 v1.0.0 会升级会话数据库。如果需要保留回退旧版的选项，请先备份现有数据目录。
+
+macOS 包使用临时签名，尚未通过 Apple 公证。Linux 需要桌面环境和 Electron 运行库。使用系统密钥环保存模型和 MCP 密钥时，需要安装 `secret-tool` 并启动 Secret Service。
+
+## v1.0.0 更新
+
+- 会话较多时，看板按任务查找会话，顶栏和侧栏共用待处理状态的统计结果。
+- 打开长会话时，先读取最近的消息，再从索引中补齐较早的待审批和待回答卡片。
 
 [![AMO 展示页：几个模型同时在跑的看板](docs/images/showcase.png)](studio/docs/tutorial/showcase.md)
 
@@ -16,14 +37,14 @@ XPlatform 是一个面向游戏策划的桌面工作台。为每个项目绑定�
 
 在左栏选择项目，再打开会话或项目工作台的对应标签。每个项目有自己的会话、市场配置、Android 构建历史和表格版本。
 
-- **Unity 编辑器出包**：在 Unity 完成 Android 构建，再归档项目目录内的 APK 或 AAB。命令行构建可另外保存可执行文件、参数和环境变量，脚本从 `AMO_BUILD_OUTPUT_DIR` 取得本次产物目录。
+- **Unity 编辑器出包**。在 Unity 完成 Android 构建，把 APK 或 AAB 保存到工程目录下，再到项目工作台的「Android 构建」选择「归档 Unity 编辑器产物」。历史记录保留目标市场、构建产物和 Git 提交。命令行构建另外支持配置命令、参数和环境变量，脚本从 `AMO_BUILD_OUTPUT_DIR` 取得本次产物目录。
 - **市场和表格**：保存语言、回退语言、币种、时区和活动时间。将 Excel 或 Google Sheets 导出为 UTF-8 CSV，即可和工程里的原表对照，也可直接用 JSON。确认后生成候选文件与原表备份。
-- **项目 MCP**：在项目的「MCP」标签直接连接 Figma 桌面和 AppsFlyer，已发现的本机连接可按项目启用。首次连接需要服务商授权，AppsFlyer 授权后可以选择应用。Figma 的项目文件链接在「市场与配置」里绑定。
+- **项目 MCP**。在项目的「MCP」标签点击连接 Figma 或 AppsFlyer，工作台会填好服务地址。Figma 使用已启用 MCP 服务的桌面客户端，项目文件链接在「市场与配置」里绑定。AppsFlyer 按服务商流程授权后可以选择应用。已发现的本机连接也可以按项目启用。
 - **主题**：顶栏的黑白圆形按钮切换深浅主题，设置里也可以选择跟随系统。
 
 ### 模型与渠道
 
-在「设置 → 模型」用浏览器登录内置 GPT 或使用 Claude Code 的账号登录。GLM、DeepSeek 和第三方 API Key 保存到系统凭据库。「一键获取最新型号」会用当前渠道的授权查询型号，并更新会话的模型选择。
+在「设置 → 模型」点击「登录 ChatGPT」，即可打开浏览器为本机 Codex 授权。Claude 渠道可用已登录的 Claude Code 账号，API 渠道可保存服务商签发的 Key。授权后点击「一键获取最新型号」，工作台会查询当前渠道可用的型号，并更新会话里的模型选择。
 
 添加渠道可选择 OpenAI、Anthropic、OpenRouter、SiliconFlow 或 XD Pool。XD Pool 需要先在 DSH 插件里启用本地网关，再使用网关签发的 Key。它使用 OpenAI Chat Completions，由装有兼容版本的 DSH 运行。
 
@@ -89,24 +110,10 @@ agent 改完代码，可以把要你看的东西放进一个窗口：未提交�
 - **agent 之间协作**：受管会话自带 AMO 的 MCP 工具，可以读看板、任务和画布，写自己任务的进度和交接，给别的会话留言，向你提问。它们不能移动看板列，也不能自己开会话。
 - **数据在本机**：一个本机后台服务（Host）管理会话和数据，关掉窗口会话也不会断。密钥由系统凭据服务保存。
 
-## 下载
-
-从 [GitHub Releases](https://github.com/chinesex/AgentMonitorOverlay/releases) 下载对应系统和 CPU 架构的包。
-
-| 系统 | Intel／AMD 64 位 | ARM64 | 启动方式 |
-|---|---|---|---|
-| Windows 10／11 | `windows-x64.zip` | `windows-arm64.zip` | 解压后打开 `XPlatform.exe` |
-| macOS 13 及更新版本 | `macos-x64.zip` | `macos-arm64.zip`（Apple 芯片） | 解压后打开 `XPlatform.app` |
-| Linux | `linux-x64.tar.gz` | `linux-arm64.tar.gz` | 解压后运行目录里的 `launch-xplatform`，需要桌面环境与 Electron 运行库 |
-
-Windows 初次启动可选择数据目录。macOS 默认写入 `~/Library/Application Support/XPlatform`，Linux 默认写入 `~/.config/XPlatform`（遵循 `XDG_CONFIG_HOME`）。三个系统都可通过 `AMO_STUDIO_DATA_DIR` 指定位置。
-
-macOS 预发行包采用临时签名，尚未通过 Apple 公证。macOS 使用钥匙串保存密钥。Linux 使用系统密钥环保存 MCP 和模型密钥，需安装 `secret-tool` 并运行 Secret Service。各系统可用的模型取决于本机安装的 CLI。
-
 ## 支持的模型
 
 - **Codex**（通过 Codex app-server）：你自己的 GPT 订阅（用本机 Codex 的登录），或 DeepSeek 等兼容渠道。需要先 `npm i -g @openai/codex`。
-- **Claude**（通过 Claude Agent SDK）：你自己的 Claude 订阅（默认用本机 Claude Code 的登录，也可以改用 `claude setup-token` 生成的令牌），或 GLM 等兼容渠道。需要先装好 Claude Code（PowerShell 里运行 `irm https://claude.ai/install.ps1 | iex`），Portable 版不自带；没装时这些渠道在 设置 → 模型 里显示为不可用。
+- **Claude**（通过 Claude Agent SDK）使用本机 Claude Code 账号，也支持 GLM 等兼容渠道。便携包需要在本机额外安装 Claude Code。[Claude Code 安装指南](https://code.claude.com/docs/en/setup)
 - **DSH · DeepSeek**：用你本机的 DeepSeek Harness 源码运行。
 
 渠道和密钥在「设置 → 模型」里配置。点击「一键获取最新型号」可刷新各渠道的可用列表。
@@ -116,7 +123,7 @@ macOS 预发行包采用临时签名，尚未通过 Apple 公证。macOS 使用�
 需要 Node 24 LTS 和 Git。
 
 ```
-git clone <本仓库>
+git clone https://github.com/chinesex/AgentMonitorOverlay.git
 cd AgentMonitorOverlay/studio
 npm ci
 npm start              # 工作台（开发版数据在 studio/.data）

@@ -1,9 +1,9 @@
-import { useState } from "react";
-import { TASK_COLUMNS, taskProject, type RemoteState, type Session, type Task, type TaskColumn, type Topic, type Workspace } from "@amo-studio/protocol";
+import { useMemo, useState } from "react";
+import { isCommon, TASK_COLUMNS, type RemoteState, type Session, type Task, type TaskColumn, type Topic, type Workspace } from "@amo-studio/protocol";
 import type { HostLink } from "../host/client.js";
 import { copyStatus, grantsOf, useRemote, type CopyStatus } from "../remote/remote.js";
 import { takenText, teamTaken, teamWaits, useSeenTaken, useTeamThreads } from "../teamrelay/TeamRelay.js";
-import { COLUMN_NAMES, relativeTime, SESSION_LOOK, taskSessions, taskStatus } from "../lib/status.js";
+import { COLUMN_NAMES, relativeTime, SESSION_LOOK, taskStatus } from "../lib/status.js";
 import { ArchiveIcon } from "../task/Archived.js";
 import { ArchivedTasks } from "./ArchivedTasks.js";
 import { KindIcon } from "./KindIcon.js";
@@ -21,11 +21,11 @@ export function inScope(task: Task, scope: Scope): boolean {
 }
 
 /** A column's cards under their topics (2026-10-19, 按专题分组): topics in the order their newest card comes, none last. */
-export function topicGroups(cards: readonly Task[], topics: readonly Topic[]): Array<{ topic: Topic | null; tasks: Task[] }> {
+export function topicGroups(cards: readonly Task[], topicsById: ReadonlyMap<string, Topic>): Array<{ topic: Topic | null; tasks: Task[] }> {
   const groups = new Map<string, { topic: Topic | null; tasks: Task[] }>();
   const none: Task[] = [];
   for (const task of cards) {
-    const topic = task.topicId ? topics.find((t) => t.id === task.topicId) : undefined;
+    const topic = task.topicId ? topicsById.get(task.topicId) : undefined;
     if (!topic) {
       none.push(task);
       continue;
@@ -39,7 +39,7 @@ export function topicGroups(cards: readonly Task[], topics: readonly Topic[]): A
 
 interface BoardProps {
   tasks: readonly Task[];
-  sessions: readonly Session[];
+  sessionsByTask: ReadonlyMap<string, readonly Session[]>;
   workspaces: readonly Workspace[];
   topics: readonly Topic[];
   scope: Scope;
@@ -58,11 +58,22 @@ interface BoardProps {
 }
 
 /** Four columns; the person moves cards (drag a card onto another column), agents never do. Cards carry no buttons. */
-export function Board({ tasks, sessions, workspaces, topics, scope, onOpen, onMove, mail, decisions, checklist, onArchive, link }: BoardProps) {
+export function Board({ tasks, sessionsByTask, workspaces, topics, scope, onOpen, onMove, mail, decisions, checklist, onArchive, link }: BoardProps) {
   const remote = useRemote(link ?? null);
   const teamThreads = useTeamThreads(link ?? null);
   const { seen: seenTaken } = useSeenTaken(teamThreads);
-  const visible = tasks.filter((t) => inScope(t, scope)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const topicsById = useMemo(() => new Map(topics.map((topic) => [topic.id, topic])), [topics]);
+  const projectNames = useMemo(() => new Map(workspaces.filter((workspace) => !isCommon(workspace)).map((workspace) => [workspace.id, workspace.name])), [workspaces]);
+  const cardsByColumn = useMemo(() => {
+    const visible = tasks.filter((task) => inScope(task, scope)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const columns = new Map<TaskColumn, Task[]>();
+    for (const task of visible) {
+      const cards = columns.get(task.column);
+      if (cards) cards.push(task);
+      else columns.set(task.column, [task]);
+    }
+    return columns;
+  }, [tasks, scope]);
   const [dragging, setDragging] = useState<Task | null>(null);
   const [over, setOver] = useState<TaskColumn | null>(null);
   const archive = (list: readonly Task[]) => {
@@ -73,30 +84,33 @@ export function Board({ tasks, sessions, workspaces, topics, scope, onOpen, onMo
   const canGroup = scope.kind !== "topic";
   const grouped = canGroup && groupOn;
 
-  const card = (task: Task) => (
-    <TaskCard
-      key={task.id}
-      task={task}
-      sessions={taskSessions(task, sessions)}
-      teamWaiting={[...teamWaits(teamThreads, taskSessions(task, sessions)), ...teamTaken(teamThreads, taskSessions(task, sessions), Date.now(), seenTaken).map(takenText)]}
-      scope={scope}
-      grouped={grouped}
-      workspaces={workspaces}
-      topics={topics}
-      onOpen={onOpen}
-      remote={remote}
-      // A copy of a remote task has the column its own computer gives it.
-      draggable={!!onMove && !task.remote}
-      onDragStart={() => setDragging(task)}
-      onDragEnd={() => {
-        setDragging(null);
-        setOver(null);
-      }}
-      mail={mail?.get(task.id) ?? 0}
-      decisions={decisions?.get(task.id) ?? 0}
-      {...(checklist?.get(task.id) ? { checklist: checklist.get(task.id)! } : {})}
-    />
-  );
+  const card = (task: Task) => {
+    const sessions = sessionsByTask.get(task.id) ?? [];
+    return (
+      <TaskCard
+        key={task.id}
+        task={task}
+        sessions={sessions}
+        teamWaiting={[...teamWaits(teamThreads, sessions), ...teamTaken(teamThreads, sessions, Date.now(), seenTaken).map(takenText)]}
+        scope={scope}
+        grouped={grouped}
+        projectName={projectNames.get(task.workspaceId) ?? null}
+        topicName={task.topicId ? topicsById.get(task.topicId)?.title ?? null : null}
+        onOpen={onOpen}
+        remote={remote}
+        // A copy of a remote task has the column its own computer gives it.
+        draggable={!!onMove && !task.remote}
+        onDragStart={() => setDragging(task)}
+        onDragEnd={() => {
+          setDragging(null);
+          setOver(null);
+        }}
+        mail={mail?.get(task.id) ?? 0}
+        decisions={decisions?.get(task.id) ?? 0}
+        {...(checklist?.get(task.id) ? { checklist: checklist.get(task.id)! } : {})}
+      />
+    );
+  };
 
   return (
     <section className={canGroup ? "board with-tools" : "board"} aria-label="看板">
@@ -109,7 +123,7 @@ export function Board({ tasks, sessions, workspaces, topics, scope, onOpen, onMo
         </div>
       )}
       {TASK_COLUMNS.map((col) => {
-        const cards = visible.filter((t) => t.column === col);
+        const cards = cardsByColumn.get(col) ?? [];
         const archivable = col === "done" && !!onArchive;
         return (
           <div
@@ -143,7 +157,7 @@ export function Board({ tasks, sessions, workspaces, topics, scope, onOpen, onMo
               )}
             </div>
             {grouped
-              ? topicGroups(cards, topics).map((g, i) => (
+              ? topicGroups(cards, topicsById).map((g, i) => (
                   <div className="topic-group" key={g.topic?.id ?? ""} data-testid="topic-group" data-topic={g.topic?.title ?? ""} data-group-index={i}>
                     <div className={g.topic ? "topic-group-head" : "topic-group-head none"}>
                       <KindIcon kind="topic" />
@@ -175,8 +189,8 @@ function TaskCard({
   sessions,
   scope,
   grouped = false,
-  workspaces,
-  topics,
+  projectName,
+  topicName,
   onOpen,
   draggable = false,
   onDragStart,
@@ -189,12 +203,12 @@ function TaskCard({
 }: {
   remote?: RemoteState | null;
   task: Task;
-  sessions: Session[];
+  sessions: readonly Session[];
   scope: Scope;
   /** Under its topic's group head: the card does not name the topic again. */
   grouped?: boolean;
-  workspaces: readonly Workspace[];
-  topics: readonly Topic[];
+  projectName: string | null;
+  topicName: string | null;
   onOpen(t: Task): void;
   draggable?: boolean;
   onDragStart?(): void;
@@ -220,9 +234,9 @@ function TaskCard({
 
   // 归属行 (2026-10-19): 「专题 › 项目」 above the title, naming only what the scope (or the topic group) does not
   // already say. In 全部任务 a task in no topic says so; a task in the common space names no project.
-  const project = scope.kind === "workspace" || copy ? null : (taskProject(task, workspaces)?.name ?? null);
+  const project = scope.kind === "workspace" || copy ? null : projectName;
   const showTopic = scope.kind !== "topic" && !grouped;
-  const topic = showTopic && task.topicId ? (topics.find((t) => t.id === task.topicId)?.title ?? null) : null;
+  const topic = showTopic ? topicName : null;
   const noTopic = showTopic && !topic && scope.kind === "all";
   const meta = [mains.length ? `${mains.length} 个会话` : task.firstMessage ? "还没有会话 · 第一句话已写好" : "还没有会话", branches ? `${branches} 个分支` : "", checklist ? `清单 ${checklist.done}/${checklist.total}` : ""].filter(Boolean).join(" · ");
   // Collaboration hints are counts in the meta line, not a second status: the dot keeps one status per card.

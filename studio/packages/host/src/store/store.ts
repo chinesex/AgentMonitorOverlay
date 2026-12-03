@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { collectSubtreeIds, ENDED_STATUSES, type CanvasDoc, type HostEvent, type Id, type Session, type SessionItem, type SessionOptions, type Task, type TaskColumn, type TaskRemote, type Topic, type Workspace } from "@amo-studio/protocol";
 import { DocumentStore } from "./documents.js";
 import { ATTACHMENT_ID, str, strOrNull, toItem, toSession, toTask, toTopic, toWorkspace, type Row } from "./rows.js";
-import { MIGRATIONS } from "./migrations.js";
+import { MIGRATIONS, PENDING_QUESTION_OR_APPROVAL } from "./migrations.js";
 import { kvPrefixes, MCP_SESSION_PREFIX, MCP_TOKEN_PREFIX } from "./kv-keys.js";
 
 /** A HostEvent before the store assigns its sequence number. */
@@ -562,6 +562,11 @@ export class Store extends DocumentStore {
   /** The last `count` items of a session, oldest first. */
   listLastItems(sessionId: Id, count: number): SessionItem[] {
     return (this.db.prepare("SELECT * FROM (SELECT * FROM items WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq").all(sessionId, Math.floor(count)) as Row[]).map(toItem);
+  }
+
+  /** Prompts still waiting before a transcript tail, oldest first. */
+  listPendingQuestionsAndApprovals(sessionId: Id, beforeSeq: number): SessionItem[] {
+    return (this.db.prepare(`SELECT * FROM items WHERE session_id = ? AND seq < ? AND ${PENDING_QUESTION_OR_APPROVAL} ORDER BY seq`).all(sessionId, beforeSeq) as Row[]).map(toItem);
   }
 
   /**

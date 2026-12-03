@@ -38,6 +38,21 @@ export function taskSessions(task: Task, sessions: readonly Session[]): Session[
   return sessions.filter((s) => s.taskId === task.id);
 }
 
+/** Keep archived sessions in the buckets for card details and relay, but only live sessions can need attention. */
+export function indexTaskSessions(sessions: readonly Session[]) {
+  const byTask = new Map<string, Session[]>();
+  const waitingTaskIds = new Set<string>();
+  for (const session of sessions) {
+    const taskId = session.taskId;
+    if (taskId === null) continue;
+    const bucket = byTask.get(taskId);
+    if (bucket) bucket.push(session);
+    else byTask.set(taskId, [session]);
+    if (!session.archivedAt && needsPerson(session.status)) waitingTaskIds.add(taskId);
+  }
+  return { byTask, waitingTaskIds };
+}
+
 /** "刚刚", "5 分钟前", "3 小时前", "2 天前", then the date. */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const diff = Math.max(0, now.getTime() - new Date(iso).getTime());

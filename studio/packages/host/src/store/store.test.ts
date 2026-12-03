@@ -43,9 +43,29 @@ function seed(store: Store) {
 describe("Store", () => {
   it("applies migrations once", () => {
     const path = tempDbPath();
-    expect(makeStore(path).schemaVersion()).toBe(28);
+    expect(makeStore(path).schemaVersion()).toBe(29);
     open.pop()!.close();
-    expect(makeStore(path).schemaVersion()).toBe(28);
+    expect(makeStore(path).schemaVersion()).toBe(29);
+  });
+
+  it("indexes existing pending approvals on upgrade and removes them from the index when resolved", () => {
+    const path = tempDbPath();
+    const previous = makeStore(path);
+    previous.db.exec("DROP INDEX IF EXISTS items_pending_questions_and_approvals; DELETE FROM schema_migrations WHERE version = 29;");
+    expect(previous.schemaVersion()).toBe(28);
+    const { main, other } = seed(previous);
+    const input = { sessionId: main.id, createdAt: "2026-12-03T00:00:00.000Z", type: "approval", approvalId: "a", kind: "command", summary: "npm test" } as const;
+    const pending = previous.appendItem({ ...input, id: "pending", state: "pending" });
+    previous.appendItem({ ...input, id: "resolved", state: "accepted" });
+    previous.appendItem({ ...input, id: "other-session", sessionId: other.id, state: "pending" });
+    open.pop()!.close();
+
+    const upgraded = makeStore(path);
+    expect(upgraded.schemaVersion()).toBe(29);
+    expect(upgraded.listPendingQuestionsAndApprovals(main.id, 3)).toEqual([pending]);
+    expect(upgraded.listPendingQuestionsAndApprovals(main.id, pending.seq)).toEqual([]);
+    upgraded.replaceItem({ ...input, id: pending.id, seq: pending.seq, state: "accepted" });
+    expect(upgraded.listPendingQuestionsAndApprovals(main.id, 3)).toEqual([]);
   });
 
   it("refuses data a newer Studio migrated, says so for the person, and leaves the file alone (2026-10-28)", () => {

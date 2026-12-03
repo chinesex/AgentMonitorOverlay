@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { isCommon } from "@amo-studio/protocol";
 import { OPEN_SETTINGS_EVENT } from "./mcp/shared.js";
 import type { Scope } from "./board/Board.js";
@@ -6,7 +6,7 @@ import { ScopeNav } from "./board/ScopeNav.js";
 import { useHostState } from "./host/useHostState.js";
 import { QuickStart } from "./newtask/QuickStart.js";
 import { CoworkHandoffs } from "./teamrelay/Cowork.js";
-import { needsPerson, taskSessions, taskStatus } from "./lib/status.js";
+import { indexTaskSessions } from "./lib/status.js";
 import { useUnreadMail } from "./collab/useInbox.js";
 import { useOpenDecisions } from "./collab/DecisionPanel.js";
 import { useChecklist } from "./collab/ChecklistPanel.js";
@@ -233,6 +233,8 @@ export function App() {
 
   // A place come back to that is gone (a deleted task, an archived topic or project): the board, everything in scope.
   const ready = host.kind === "ready" ? host.state : null;
+  const snapshotSessions = ready?.sessions;
+  const { byTask: sessionsByTask, waitingTaskIds } = useMemo(() => indexTaskSessions(snapshotSessions ?? []), [snapshotSessions]);
   // 「AMO 娘」 (2026-10-26): while she is the 桌宠, the top-left icon and the window's are hers (focus/mascot.ts).
   const seenHere = useSessionSeen();
   const seen = ready ? withGrants(seenHere, ready.tasks, ready.sessions) : seenHere;
@@ -272,15 +274,17 @@ export function App() {
   for (const d of openDecisions) if (d.taskId) decisionsByTask.set(d.taskId, (decisionsByTask.get(d.taskId) ?? 0) + 1);
   // A task needs the person when a session waits for approval or review, or an agent asked for a decision.
   // Pending scheduler proposals wait for the person too (one each: they are not tasks yet).
-  const needs =
-    state.tasks.filter((t) => !t.archivedAt).filter((t) => needsPerson(taskStatus(taskSessions(t, state.sessions))) || decisionsByTask.has(t.id)).length +
-    (planning ? proposals.length : 0);
+  let needs = planning ? proposals.length : 0;
+  for (const task of state.tasks) {
+    if (!task.archivedAt && (waitingTaskIds.has(task.id) || decisionsByTask.has(task.id))) needs++;
+  }
   const scopeName =
     scope.kind === "topic" ? (state.topics.find((t) => t.id === scope.id)?.title ?? "") : scope.kind === "workspace" ? (state.workspaces.find((w) => w.id === scope.id)?.name ?? "") : "";
   const ctx: ViewContext = {
     link,
     state,
     scope,
+    sessionsByTask,
     data: { unreadMail, openDecisions, decisionsByTask, checklist, proposals, todos },
     disabled,
     experimental,
@@ -324,6 +328,7 @@ export function App() {
           topics={state.topics}
           tasks={state.tasks}
           sessions={state.sessions}
+          waitingTaskIds={waitingTaskIds}
           scope={scope}
           live={live}
           onScope={(s) => {

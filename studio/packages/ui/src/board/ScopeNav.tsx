@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { projectWorkspaces, type Session, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { togglePin, usePins, type PinKind } from "../lib/pins.js";
@@ -15,7 +15,7 @@ import { useDragWidth, useNavWidthVar } from "../lib/dragWidth.js";
 import { FoldIcon } from "../task/SessionTree.js";
 import { useSettings } from "../settings/useSettings.js";
 import { useStoredIds } from "../lib/storedIds.js";
-import { needsPerson } from "../lib/status.js";
+import { summarizeNavTasks } from "./navTasks.js";
 import { fromProjectGroups, fromTopicGroups, groupEntries, groupOwners, joinGroup, moveGroup, toProjectGroups, toTopicGroups, type NavGroup } from "./navGroups.js";
 import { EditGroupDialog } from "./EditGroupDialog.js";
 import { readStored, writeStored, readStoredJson, writeStoredJson } from "../lib/stored.js";
@@ -44,8 +44,9 @@ interface ScopeNavProps {
   workspaces: readonly Workspace[];
   topics: readonly Topic[];
   tasks: readonly Task[];
-  /** For the dot on a folded group that has something waiting for the person. */
   sessions?: readonly Session[];
+  /** For the dot on a folded group that has something waiting for the person. */
+  waitingTaskIds: ReadonlySet<string>;
   scope: Scope;
   live: boolean;
   /** Opens the settings (the button under the Host status). */
@@ -71,7 +72,7 @@ function readFolded(): Record<PinKind, boolean> {
  * pinned (they come first, here and wherever they are picked) and each section folds down to its pinned entries. The
  * lists scroll between the fixed top and the Host / usage footer.
  */
-export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope, live, onScope, onSettings, panorama }: ScopeNavProps) {
+export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], waitingTaskIds, scope, live, onScope, onSettings, panorama }: ScopeNavProps) {
   const [adding, setAdding] = useState(false);
   const [newTopic, setNewTopic] = useState<string | null>(null);
   const [path, setPath] = useState("");
@@ -114,7 +115,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
     e.dataTransfer.setData("application/x-amo-nav", JSON.stringify(item));
     setDragging(item);
   };
-  const liveTasks = tasks.filter((t) => !t.archivedAt);
+  const { total, projectCounts, topicCounts, waitingProjects, waitingTopics } = useMemo(() => summarizeNavTasks(tasks, waitingTaskIds), [tasks, waitingTaskIds]);
 
   // 项目分组 (2026-10-22, design B 树形) and 专题分组 (2026-10-27, the same): kept by the Host with the settings;
   // folding is per machine.
@@ -132,8 +133,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
   const changeGroups = (kind: PinKind, next: readonly NavGroup[]) => void saveGroups(kind, next).catch((err) => showToast({ text: err instanceof HostApiError ? err.message : String(err), error: true }));
   // Projects and topics with a session waiting for the person (approval, answer, review); topics also with a question
   // on their canvas.
-  const waitingTasks = liveTasks.filter((t) => sessions.some((s) => s.taskId === t.id && !s.archivedAt && needsPerson(s.status)));
-  const waiting: Record<PinKind, Set<string>> = { project: new Set(waitingTasks.map((t) => t.workspaceId)), topic: new Set([...waitingTasks.flatMap((t) => (t.topicId ? [t.topicId] : [])), ...Object.keys(asking)]) };
+  const waiting: Record<PinKind, Set<string>> = { project: waitingProjects, topic: new Set([...waitingTopics, ...Object.keys(asking)]) };
   /** What the menus of a project or topic offer for its groups. */
   const menuGroups = (kind: PinKind, memberId: string): MenuGroups => ({
     groups: groupsOf[kind],
@@ -248,7 +248,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
       t.id,
       { kind: "topic", id: t.id },
       t.title,
-      liveTasks.filter((x) => x.topicId === t.id).length,
+      topicCounts.get(t.id) ?? 0,
       `scope-topic-${t.title}`,
       asking[t.id] ? `画布上 ${asking[t.id]} 个问题待你确认` : undefined,
       (e) => {
@@ -262,7 +262,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
       ) : undefined,
     );
   const projectRow = (w: Workspace) =>
-    row("project", w.id, { kind: "workspace", id: w.id }, w.name, liveTasks.filter((t) => t.workspaceId === w.id).length, `scope-ws-${w.name}`, w.description ? `${w.path}\n${w.description}` : w.path, (e) => {
+    row("project", w.id, { kind: "workspace", id: w.id }, w.name, projectCounts.get(w.id) ?? 0, `scope-ws-${w.name}`, w.description ? `${w.path}\n${w.description}` : w.path, (e) => {
       e.preventDefault();
       setMenu({ workspaceId: w.id, x: e.clientX, y: e.clientY });
     });
@@ -416,7 +416,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
     <>
     <nav className="scope-nav" aria-label="范围">
       <div className="nav-top">
-        {row(null, null, { kind: "all" }, "全部任务", liveTasks.length, "scope-all")}
+        {row(null, null, { kind: "all" }, "全部任务", total, "scope-all")}
         {panorama && (
           <div className="nav-item">
             <button type="button" className="nav-row" aria-current={panorama.current} onClick={panorama.open} data-testid="nav-panorama" title="全景：所有专题和任务画在一张图上（测试功能）">
@@ -643,9 +643,9 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
         >
           <ul className="confirm-risks">
             {archiving.kind === "workspace" ? (
-              <li>项目从左栏和所有选择列表里消失；它的 {liveTasks.filter((t) => t.workspaceId === archiving.id).length} 个任务和它们的会话一起归档，只能查看。</li>
+              <li>项目从左栏和所有选择列表里消失；它的 {projectCounts.get(archiving.id) ?? 0} 个任务和它们的会话一起归档，只能查看。</li>
             ) : (
-              <li>专题和它的画布、{liveTasks.filter((t) => t.topicId === archiving.id).length} 个任务以及这些任务和专题自己的会话一起归档，只能查看。</li>
+              <li>专题和它的画布、{topicCounts.get(archiving.id) ?? 0} 个任务以及这些任务和专题自己的会话一起归档，只能查看。</li>
             )}
             {archiving.kind === "workspace" && <li>项目文件夹里的文件不受影响。</li>}
             <li>可以在 设置 → 数据管理 里恢复，或者彻底删除。</li>

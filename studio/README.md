@@ -7,11 +7,11 @@
 
 ## 安装与首次启动
 
-GitHub Releases 面向 Windows、macOS 和 Linux，各提供 x64 与 ARM64。系统要求、启动方式和数据目录见[下载说明](../README.md#下载)。
+Windows、macOS 和 Linux 各提供 x64 与 ARM64 的便携包。前往项目首页选择你的系统和架构，并查看启动方式与数据目录。[下载 XPlatform v1.0.0](../README.md#下载)
 
-### Windows 便携打包
+### 本地生成 Windows 便携包
 
-发布时有三个下载，都是解压即用，不需要安装（开发者用 `npm run package:portable` 生成在 `studio/release/`，`npm run smoke:portable` 把三个都解压跑一遍）：
+开发者可用 `npm run package:portable` 在 `studio/release/` 下生成以下三个包，再用 `npm run smoke:portable` 验证解压和启动。
 
 | 下载 | 内容 |
 |---|---|
@@ -45,7 +45,11 @@ Studio 的首次启动：
 
 | 想做的事 | 在哪里 |
 |---|---|
-| 登记一个工程 | 左栏"+ 登记工作区" |
+| 登记一个工程 | 左栏「＋ 添加项目」，选择工程目录 |
+| 归档 Unity 的 Android 包 | 在 Unity 编辑器构建，再到项目的「Android 构建」选择「归档 Unity 编辑器产物」 |
+| 查市场设置、翻译和数值表 | 选择项目，在「市场与配置」维护市场，在「本地化与数值表」校验并导出候选文件 |
+| 接入外部工具 | 项目的「MCP」标签连接 Figma 桌面、授权 AppsFlyer，或启用已发现的连接 |
+| 刷新模型 | 「设置 → 模型」登录账号或保存渠道 Key，点击「一键获取最新型号」 |
 | 开始一件事 | 顶栏"+ 新任务"：一句话、选工作区（或"跨工作区"）、选模型。第一句话里打 @ →「提示词模板…」可以粘一条存好的提示词 |
 | 和模型对话 | 任务页中间；生成中可以继续发（Codex 插进当前回合，Claude 在下一次工具调用后或本轮结束后读到） |
 | 批准命令 / 文件修改 | 对话里的审批卡片；Focus 悬浮窗也能直接批准 |
@@ -94,11 +98,11 @@ studio\amo-review.cmd G:\PROJECT\game --mode file --file src\Drop.cs --line 24 -
 
 ## 常见问题
 
-- **数据在哪里？** Portable 版在首次设置选的目录（默认 exe 旁边的 `data/`）；里面有数据库、日志、Studio 自己的 Claude/Codex 配置。Studio 不改你的 `~/.codex/config.toml` 和 `~/.claude`。
-- **换电脑**：把整个 `AMO Studio` 文件夹拷过去即可；新机器上要有 codex 和对应的凭据。
+- **数据在哪里？** Windows 默认使用 exe 旁边的 `data/`，macOS 和 Linux 的路径见[下载说明](../README.md#下载)。数据目录包含数据库、日志和工作台自己的 Claude／Codex 配置。
+- **换电脑**。复制数据目录，在新电脑上指定该目录，并重新登录模型或保存对应的渠道密钥。
 - **Host 是什么？** 后台常驻的服务，管会话和数据；关掉窗口它还在，会话不会断。开发时用 `npm run host:stop` 停掉。
-- **密钥放哪？** Windows 凭据管理器。Studio 只读取，并且只传给模型进程，不写日志、不出现在命令行；agent 运行的命令读不到这些密钥。
-- **GPT 订阅** 用你本机 Codex 的登录和默认模型，不用另外设置。**Claude 订阅** 默认用你本机 Claude Code 的登录：在终端运行 `claude` 登录一次即可，Studio 的 Claude 会话和终端共用账号与额度。也可以在 设置 → 模型 改用长期令牌（`claude setup-token` 生成，粘贴后存进凭据管理器，是 Studio 唯一会写入那里的一项，可以随时删除）。
+- **密钥放哪？** API Key 保存在系统凭据库，Windows 使用凭据管理器，macOS 使用钥匙串，Linux 使用 Secret Service。
+- **GPT 订阅** 支持在「设置 → 模型」打开浏览器登录，或使用本机 Codex 已有的登录。**Claude 订阅** 可使用本机 Claude Code 的账号，也可以在 Claude 渠道页选择「＋ 添加账号」。
 - **型号、思考强度、权限**：新建任务或会话时选；会话里点输入框左下角的「型号 · 强度 · 权限」随时切换（Claude 立即生效，Codex 下一轮生效）。常用组合在 设置 → 常用预设 里保存，之后一键切换。
 - **命令权限**：Codex 会话里，agent 要运行的命令（除了少数已知安全的只读命令）都会先弹批准卡片；命令不在 Windows 沙箱里运行（你的 Codex 配置用的 unelevated 沙箱会让命令全部失败）。
 

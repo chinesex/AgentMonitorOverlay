@@ -42,13 +42,14 @@ describe("a session's latest items", () => {
     add("q-old", { type: "question", source: "codex-input", state: "answered", questions: [] });
     add("q-wait", { type: "question", source: "codex-input", state: "pending", questions: [] });
     add("ap-wait", { type: "approval", state: "pending", kind: "command", summary: "npm test" });
+    add("q-wait-later", { type: "question", source: "codex-input", state: "pending", questions: [] });
     for (let n = 0; n < 10; n++) add(`a${n}`, { type: "agent", markdown: `reply ${n}`, streaming: false });
 
-    expect(service.sessions.items(session.id).map((i) => i.id)).toHaveLength(13);
-    expect(service.sessions.items(session.id, 0, 3).map((i) => i.id)).toEqual(["q-wait", "ap-wait", "a7", "a8", "a9"]);
+    expect(service.sessions.items(session.id).map((i) => i.id)).toHaveLength(14);
+    expect(service.sessions.items(session.id, 0, 3).map((i) => i.id)).toEqual(["q-wait", "ap-wait", "q-wait-later", "a7", "a8", "a9"]);
     // Within the last n already: once.
     const replies = Array.from({ length: 10 }, (_, n) => `a${n}`);
-    expect(service.sessions.items(session.id, 0, 11).map((i) => i.id)).toEqual(["q-wait", "ap-wait", ...replies]);
+    expect(service.sessions.items(session.id, 0, 11).map((i) => i.id)).toEqual(["q-wait", "ap-wait", "q-wait-later", ...replies]);
     expect(store.listLastItems(session.id, 2).map((i) => i.id)).toEqual(["a8", "a9"]);
   });
 });

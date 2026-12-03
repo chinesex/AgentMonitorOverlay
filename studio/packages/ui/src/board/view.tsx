@@ -19,7 +19,7 @@ export function boardView(panels: readonly BoardPanel[]): ViewDef<"board"> {
           <Board
             link={link}
             tasks={state.tasks}
-            sessions={state.sessions}
+            sessionsByTask={ctx.sessionsByTask}
             workspaces={state.workspaces}
             topics={state.topics}
             scope={scope}
