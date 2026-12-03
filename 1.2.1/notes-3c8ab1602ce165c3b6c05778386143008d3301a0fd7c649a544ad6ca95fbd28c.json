@@ -1,0 +1,20 @@
+{
+  "runtimeVersion": "1.2.1",
+  "revision": "86b2be215dd3f730b12a8c180364e20697751a32",
+  "sequence": 3,
+  "sha256": "3c8ab1602ce165c3b6c05778386143008d3301a0fd7c649a544ad6ca95fbd28c",
+  "changes": {
+    "zh": [
+      "复用安装包内的资源，将界面更新下载量从约 80 MB 降至约 16 MB。",
+      "左侧底部的设置旁新增「游戏工作台」快捷入口。",
+      "客户端自动检查界面更新，显示版本和更新摘要。",
+      "点击「更新」即可应用并重新加载界面。"
+    ],
+    "en": [
+      "Reuse bundled resources to reduce the interface update download from about 80 MB to 16 MB.",
+      "Open Game Workbench next to Settings at the bottom of the sidebar.",
+      "The desktop checks for interface updates automatically and shows their version and summary.",
+      "Click Update to apply the update and reload the interface."
+    ]
+  }
+}
