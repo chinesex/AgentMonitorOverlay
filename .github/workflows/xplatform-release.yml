@@ -2,6 +2,11 @@ name: XPlatform release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing draft release to receive verified packages (optional)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -21,6 +26,8 @@ jobs:
           - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
@@ -68,8 +75,58 @@ jobs:
           fi
           node scripts/smoke-github-release.mjs release/smoke/XPlatform "$TARGET_ARCH"
       - uses: actions/upload-artifact@v4
+        if: inputs.release_tag == ''
         with:
           name: xplatform-${{ matrix.platform }}-${{ matrix.arch }}
           path: studio/release/assets/*
           compression-level: 0
           if-no-files-found: error
+      - name: Upload verified package to draft
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(node -p 'require("./packages/app/package.json").version')
+          test "v$version" = "$RELEASE_TAG"
+          test "$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish --jq '(.isDraft | tostring) + ":" + .targetCommitish')" = "true:$GITHUB_SHA"
+          shopt -s nullglob
+          assets=(release/assets/*.zip release/assets/*.tar.gz)
+          test "${#assets[@]}" = 1
+          sha256sum "${assets[0]}"
+          gh release upload "$RELEASE_TAG" "${assets[0]}" --clobber
+  checksums:
+    if: inputs.release_tag != ''
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify uploaded assets and upload checksum manifest
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish --jq '(.isDraft | tostring) + ":" + .targetCommitish')" = "true:$GITHUB_SHA"
+          release_id=$(gh release view "$RELEASE_TAG" --json apiUrl --jq '.apiUrl|split("/")|last')
+          gh api "/repos/$GH_REPO/releases/$release_id/assets" > release-assets.json
+          node -e '
+            const fs = require("node:fs");
+            const assets = JSON.parse(fs.readFileSync("release-assets.json", "utf8"));
+            const attached = new Map(assets.map(asset => [asset.name, asset]));
+            const version = process.env.RELEASE_TAG.slice(1);
+            const rows = [];
+            for (const platform of ["linux", "macos", "windows"]) {
+              for (const arch of ["arm64", "x64"]) {
+                const name = `XPlatform-${version}-${platform}-${arch}.${platform === "linux" ? "tar.gz" : "zip"}`;
+                const asset = attached.get(name);
+                if (!asset || asset.size < 10_000_000 || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error(`Missing verified asset ${name}`);
+                rows.push(`${asset.digest.slice(7)}  ${name}`);
+              }
+            }
+            fs.writeFileSync("SHA256SUMS.txt", rows.join("\n") + "\n");
+          '
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
