@@ -1,0 +1,18 @@
+{
+  "runtimeVersion": "1.2.1",
+  "revision": "32fbab9920db2159ddb42e66e06acbc44939d43d",
+  "sequence": 4,
+  "sha256": "5de9223b274c8a92c9fb85f75efa37cbcc91d48595a8e14941a9f2246c37ecf7",
+  "changes": {
+    "zh": [
+      "左侧底部「设置」旁的「游戏工作台」现在打开独立的游戏策划工作台。",
+      "新增四列会话看板，按实际状态展示会话，支持搜索、新建和打开已有会话。",
+      "在顶部切换项目和工作副本，直接打开该项目的本地化、数值表、MCP 和项目脚本。"
+    ],
+    "en": [
+      "Open the dedicated game planning workbench next to Settings at the bottom of the sidebar.",
+      "View sessions in four columns based on their current status. Search, start, and reopen sessions from the board.",
+      "Switch projects and checkouts to access their localization, balance tables, MCP tools, and project scripts."
+    ]
+  }
+}

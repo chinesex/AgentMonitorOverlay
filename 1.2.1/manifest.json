@@ -1,8 +1,8 @@
 {
   "runtimeVersion": "1.2.1",
-  "revision": "86b2be215dd3f730b12a8c180364e20697751a32",
-  "sequence": 3,
-  "publishedAt": "2026-12-03T10:22:39.875Z",
-  "sha256": "3c8ab1602ce165c3b6c05778386143008d3301a0fd7c649a544ad6ca95fbd28c",
-  "bytes": 16007182
+  "revision": "32fbab9920db2159ddb42e66e06acbc44939d43d",
+  "sequence": 4,
+  "publishedAt": "2026-12-04T03:18:15.076Z",
+  "sha256": "5de9223b274c8a92c9fb85f75efa37cbcc91d48595a8e14941a9f2246c37ecf7",
+  "bytes": 15975150
 }
